@@ -153,14 +153,25 @@ show up as a registered device.
 client. The pilot answers the open questions listed at the end of this section.
 
 1. Sign in to the 3CX **Admin Console** > **Users** > open the user > **IP Phone** tab.
-2. Add a phone manually (**Configure a phone** / generic SIP phone). 3CX v20 generates SIP credentials
-   **per phone entry**, not per user, and shows an **Authentication ID** and **Password** in the pop-up.
-   Copy both to the password manager under the client. (This screen changed between v20 updates. If the
-   console does not show the credentials, stop and ask a senior engineer. From v20 Update 10 the 4SC
-   Free and SMB editions cannot add IP phones at all, so SIP mode is not available there.)
-3. If the desk PC is **not on the same LAN as the PBX** (hosted 3CX, remote worker): on the user's
-   **Options** tab make sure remote non-tunnel SIP is not blocked for this user, and confirm the PBX
-   firewall allows SIP TCP 5060 (or TLS 5061) from the client's public IP.
+2. Get the extension's **Authentication ID** and **Password**. In 3CX v20 these belong to the
+   **extension**, not to a phone: every phone on the user shares one pair, and a user with no phone
+   still has one (confirmed in the 3CX API on build 20.0.10). **You do not need to add a device for
+   the light.**
+   - If the user already has a phone listed on this tab, open it; the credentials are shown there.
+   - If the user has no phone: add one temporarily to make the console show the credentials. There is
+     no generic SIP profile in current v20 (the `genericphone` template is retired), so pick any
+     listed model, for example a Yealink T4x. The model only decides the provisioning file and does
+     not change the credentials. Copy the Authentication ID and Password from the pop-up, then delete
+     the entry again. **Not yet confirmed:** what the console asks for a MAC address here and whether
+     it pushes that MAC to the vendor's redirect service (RPS); choose local/manual provisioning if
+     offered, and ask a senior engineer before inventing a MAC.
+   Copy both values to the password manager under the client. (From v20 Update 10 the 4SC Free and
+   SMB editions reportedly cannot add IP phones.)
+3. If the desk PC is **not on the same LAN as the PBX** (any hosted 3CX, remote worker): on the user's
+   **Options** tab make sure the user is **not** restricted to the LAN ("Disallow use of extension
+   outside the LAN" / `AllowLanOnly`). Some users have this ticked, and SIP mode cannot connect for
+   them until it is cleared. Also confirm the PBX firewall allows SIP TCP 5060 (or TLS 5061) from the
+   client's public IP.
 4. On the desk, open **Settings...** > **Connection**:
    - **Connect through:** `SIP busy lamp (BLF)`
    - **Extension number:** the user's extension
@@ -195,7 +206,9 @@ credentials, and subscribes again. This is automatic (`sip_register = auto`). Te
 "The PBX required a registration..." to its result, and the log shows `SIP: subscribe-only was refused`
 followed by `SIP: registered as extension ...`. Side effects of being registered:
 
-- The light appears as one more registered device on the extension in the 3CX console.
+- The light appears as one more registered device on the extension in the 3CX console. It registers
+  with the same credentials as the user's desk phone, so **check that the desk phone stays registered**
+  while the light is running.
 - 3CX offers it every incoming call. The app declines each one immediately (SIP 480), so it never rings
   or answers and the user's real phones keep ringing. **Verify on the pilot** that calls still ring the
   desk phone and mobile app normally, and that the user does not show as "busy" or get a missed-call
@@ -205,8 +218,10 @@ followed by `SIP: registered as extension ...`. Side effects of being registered
 Set **Registration** to `Never register` to forbid the fallback, or `Always register` to skip the
 subscribe-only attempt.
 
-Rollback: switch **Connect through** back to relay or direct, and delete the phone entry created in
-step 2 (that also revokes the SIP password).
+Rollback: switch **Connect through** back to relay or direct and uninstall. The SIP password stays
+valid because it is the extension's own. To revoke it, change or regenerate the extension's SIP
+password in 3CX; provisioned desk phones pick up the new one when they re-provision, manually
+configured ones must be updated by hand.
 
 ---
 
@@ -296,7 +311,8 @@ settings and logs as well. Scripted equivalents:
 .\Install-3CXBusyLight.ps1 -Uninstall [-RemoveData]                                              # same result
 ```
 
-SIP mode: also delete the phone entry created in section 3c so the SIP password stops working.
+SIP mode: the extension's SIP password is still valid afterwards; see Rollback in section 3c if it
+must be revoked.
 
 Direct mode only: also delete that desk's API client in 3CX (**Integrations > API**) so the key stops
 working. In relay mode nothing changes on the PBX when a desk is removed.
@@ -452,7 +468,7 @@ webhook presets.
 | "The relay rejected the relay key" | Wrong key on the desk, or the tenant's `RELAY_KEY_*` secret was changed. |
 | "Cannot reach the relay" / "did not answer like a busylight relay" | Relay URL typo, or a web filter is blocking it. Open `<relay url>/health` in a browser on that PC. |
 | "The relay cannot reach the phone system right now" | The problem is between the relay and 3CX, not on this PC. Run the verify step in relay/README.md. |
-| SIP: "rejected the SIP authentication ID or password" | Wrong auth ID (it is not the extension number) or password, or the phone entry was deleted. The app waits 5 minutes before retrying on purpose; fix the values first. |
+| SIP: "rejected the SIP authentication ID or password" | Wrong auth ID (it is not the extension number) or password, or the extension's SIP password was changed. The app waits 5 minutes before retrying on purpose; fix the values first. |
 | SIP: "SIP 403" / "SIP 489" / other SIP status | The PBX refused the subscription even after the registration fallback (or Registration is set to Never). See the end of section 3c. |
 | No real light yet, or unsure the light is the problem | Set **Busy light** to **On-screen light**. If the on-screen light follows calls, the connection is good and the fault is the hardware or model selection. |
 | SIP: cannot connect / no answer in time | TCP 5060 (or 5061 for tls) blocked between the desk and the PBX, remote SIP blocked for the user, or the PC's public IP is on the 3CX IP blacklist. |
@@ -493,11 +509,11 @@ Set `log_level` to `debug` on the Advanced tab for more detail.
 | 3CX licence | Any edition that can add an IP phone | 8SC+ Enterprise / AI Edition |
 | Extra infrastructure | None | Relay: one Cloudflare Worker. Direct: none. |
 | States | On a call / not on a call | Ringing, on a call, DND/Away, available |
-| Credential on the desk | The SIP password of one phone entry. **It can register and place calls as that extension if stolen** (toll-fraud risk). | Relay: a read-only relay key. Direct: an API key. |
+| Credential on the desk | The extension's SIP password. **It can register and place calls as that extension if stolen** (toll-fraud risk). | Relay: a read-only relay key. Direct: an API key. |
 | Network | Desk to PBX on TCP 5060 / TLS 5061 | Desk to HTTPS only |
 | Proven on live 3CX | Not yet (pilot first) | API calls verified read-only; relay not yet deployed |
 
-Mitigations for the SIP credential: it is encrypted with DPAPI for the Windows user, it belongs to its
-own phone entry so deleting that entry revokes it without touching the user's real phones, and on the
-3CX side the extension's outbound rules still apply. For sites where that risk is not acceptable, use
+Mitigations for the SIP credential: it is encrypted with DPAPI for the Windows user, and on the
+3CX side the extension's outbound rules still apply. It cannot be revoked separately from the user's
+phones, because 3CX v20 has one SIP credential per extension. For sites where that risk is not acceptable, use
 relay mode.
