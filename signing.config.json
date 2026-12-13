@@ -1,0 +1,9 @@
+{
+  "_comment": "Azure Artifact Signing settings for Build-3CXBusyLight.ps1 -Sign. No secrets belong in this file: sign-in is done with 'az login' (or AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET in the environment). Leave CodeSigningAccountName blank to build unsigned.",
+  "Endpoint": "https://eus.codesigning.azure.net/",
+  "CodeSigningAccountName": "",
+  "CertificateProfileName": "",
+  "TimestampUrl": "http://timestamp.acs.microsoft.com",
+  "SignToolPath": "",
+  "DlibPath": ""
+}

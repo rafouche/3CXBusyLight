@@ -16,6 +16,8 @@ public sealed class AppSettings
     public string SipPassword { get; set; } = "";
     public string SipFromExtension { get; set; } = "";
     public string SipRegister { get; set; } = "auto";
+    /// <summary>Optional SBC / outbound proxy on the LAN, host or host:port.</summary>
+    public string SipProxy { get; set; } = "";
     public string RelayUrl { get; set; } = "";
     public string RelayKey { get; set; } = "";
     public string PbxUrl { get; set; } = "";
@@ -77,11 +79,15 @@ public sealed class AppSettings
     }
 
     /// <summary>sip_server split into host and port (default 5060 for tcp, 5061 for tls). Null when not valid.</summary>
-    public (string Host, int Port)? SipEndpoint
+    public (string Host, int Port)? SipEndpoint => ParseSipHost(SipServer);
+
+    /// <summary>sip_proxy (the SBC) split into host and port. Null when blank or not valid.</summary>
+    public (string Host, int Port)? SipProxyEndpoint => ParseSipHost(SipProxy);
+
+    private (string Host, int Port)? ParseSipHost(string value)
     {
-        get
         {
-            var text = SipServer.Trim();
+            var text = value.Trim();
             if (text.StartsWith("sip:", StringComparison.OrdinalIgnoreCase)) text = text[4..];
             if (text.Length == 0 || text.Contains('/') || text.Contains(' ') || text.Contains('@')) return null;
             var port = SipTransport == "tls" ? 5061 : 5060;
@@ -105,6 +111,7 @@ public sealed class AppSettings
             SipAuthId = store.Get(SettingDefinitions.SipAuthId).Trim(),
             SipPassword = store.Get(SettingDefinitions.SipPassword),
             SipFromExtension = store.Get(SettingDefinitions.SipFromExtension).Trim(),
+            SipProxy = store.Get(SettingDefinitions.SipProxy).Trim(),
             SipRegister = store.Get(SettingDefinitions.SipRegister).Trim().ToLowerInvariant() switch { "never" => "never", "always" => "always", _ => "auto" },
             ConnectionMode = store.Get(SettingDefinitions.ConnectionMode).Trim().ToLowerInvariant(),
             RelayUrl = store.Get(SettingDefinitions.RelayUrl).Trim(),
@@ -166,7 +173,8 @@ public sealed class AppSettings
         else if (ConnectionMode == "sip")
         {
             if (SipEndpoint == null) problems.Add("SIP server is missing or not a valid host name.");
-            if (SipTransport is not ("tcp" or "tls")) problems.Add("sip_transport must be tcp or tls.");
+            if (SipTransport is not ("tcp" or "tls" or "udp")) problems.Add("sip_transport must be tcp, tls or udp.");
+            if (SipProxy.Length > 0 && SipProxyEndpoint == null) problems.Add("SBC address is not a valid host name or IP address.");
             if (SipAuthId.Length == 0) problems.Add("SIP authentication ID is missing.");
             if (SipPassword.Length == 0) problems.Add("SIP password is missing.");
             if (SipFromExtension.Length > 0 && !SipFromExtension.All(char.IsAsciiDigit))
@@ -185,8 +193,10 @@ public sealed class AppSettings
     public Sip.SipOptions ToSipOptions()
     {
         var (host, port) = SipEndpoint!.Value;
+        var proxy = SipProxy.Length > 0 ? SipProxyEndpoint : null;
         return new Sip.SipOptions(host, port, SipTransport == "tls", ExtensionNumber,
-            SipFromExtension.Length > 0 ? SipFromExtension : ExtensionNumber, SipAuthId, SipPassword, RegisterMode: SipRegister);
+            SipFromExtension.Length > 0 ? SipFromExtension : ExtensionNumber, SipAuthId, SipPassword, RegisterMode: SipRegister,
+            ProxyHost: proxy?.Host, ProxyPort: proxy?.Port ?? 0, UseUdp: SipTransport == "udp");
     }
 
     /// <summary>The light command for a state, with brightness applied.</summary>

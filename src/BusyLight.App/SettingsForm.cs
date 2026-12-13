@@ -34,6 +34,7 @@ internal sealed class SettingsForm : Form
     private readonly TextBox _sipAuthId = new();
     private readonly TextBox _sipPassword = new() { UseSystemPasswordChar = true };
     private readonly TextBox _sipFromExtension = new();
+    private readonly TextBox _sipProxy = new();
     private readonly ComboBox _sipRegister = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private static readonly string[] RegisterModes = { "auto", "never", "always" };
     private readonly NumericUpDown _pollInterval = new() { Minimum = 0.5m, Maximum = 60, DecimalPlaces = 1, Increment = 0.5m };
@@ -171,7 +172,7 @@ internal sealed class SettingsForm : Form
             "Busylight relay (3CX API through a central server)",
             "Direct to the 3CX API",
         });
-        _sipTransport.Items.AddRange(new object[] { "tcp", "tls" });
+        _sipTransport.Items.AddRange(new object[] { "tcp", "tls", "udp" });
         AddRow(table, "Connect through", _mode);
         AddRow(table, "Extension number", _extension);
 
@@ -204,6 +205,7 @@ internal sealed class SettingsForm : Form
                    "Shows on a call / not on a call only (no DND or Away).",
         });
         AddRow(table, "SIP server", _sipServer);
+        AddRow(table, "SBC address", _sipProxy);
         AddRow(table, "Transport", _sipTransport);
         AddRow(table, "SIP auth ID", _sipAuthId);
         AddRow(table, "SIP password", _sipPassword);
@@ -223,6 +225,14 @@ internal sealed class SettingsForm : Form
         _sipServer.PlaceholderText = "mycompany.3cx.us";
         _sipAuthId.PlaceholderText = "authentication ID, not the extension number";
         _sipFromExtension.PlaceholderText = "blank = same extension";
+        _sipProxy.PlaceholderText = "blank = straight to the PBX; else the SBC's LAN IP";
+        // A 3CX SBC takes UDP from local phones by default, so follow the SBC box unless TLS was chosen.
+        _sipProxy.TextChanged += (_, _) =>
+        {
+            if (_loadingValues) return;
+            if (_sipProxy.Text.Trim().Length > 0 && (_sipTransport.SelectedItem as string) == "tcp") _sipTransport.SelectedItem = "udp";
+            if (_sipProxy.Text.Trim().Length == 0 && (_sipTransport.SelectedItem as string) == "udp") _sipTransport.SelectedItem = "tcp";
+        };
         _testConnection.Click += async (_, _) => await TestConnectionAsync();
         _mode.SelectedIndexChanged += (_, _) =>
         {
@@ -343,7 +353,8 @@ internal sealed class SettingsForm : Form
     {
         _loadingValues = true;
         _sipServer.Text = _loaded.SipServer;
-        _sipTransport.SelectedItem = _loaded.SipTransport == "tls" ? "tls" : "tcp";
+        _sipTransport.SelectedItem = _loaded.SipTransport is "tls" or "udp" ? _loaded.SipTransport : "tcp";
+        _sipProxy.Text = _loaded.SipProxy;
         _sipAuthId.Text = _loaded.SipAuthId;
         _sipPassword.PlaceholderText = _loaded.SipPassword.Length > 0 ? KeepStoredKey : "SIP authentication password";
         _sipFromExtension.Text = _loaded.SipFromExtension;
@@ -410,6 +421,7 @@ internal sealed class SettingsForm : Form
             LightScheme = SimpleScheme ? "simple" : "full",
             SipServer = _sipServer.Text.Trim(),
             SipTransport = _sipTransport.SelectedItem as string ?? "tcp",
+            SipProxy = _sipProxy.Text.Trim(),
             SipAuthId = _sipAuthId.Text.Trim(),
             SipPassword = _sipPassword.Text.Length > 0 ? _sipPassword.Text : _loaded.SipPassword,
             SipFromExtension = _sipFromExtension.Text.Trim(),
@@ -486,6 +498,7 @@ internal sealed class SettingsForm : Form
             _store.Set(K.LightScheme, s.LightScheme);
             _store.Set(K.SipServer, s.SipServer);
             _store.Set(K.SipTransport, s.SipTransport);
+            _store.Set(K.SipProxy, s.SipProxy);
             _store.Set(K.SipAuthId, s.SipAuthId);
             if (_sipPassword.Text.Length > 0) _store.Set(K.SipPassword, _sipPassword.Text);
             _store.Set(K.SipFromExtension, s.SipFromExtension);
@@ -556,7 +569,8 @@ internal sealed class SettingsForm : Form
                 }
                 _connectionResult.ForeColor = Color.DarkGreen;
                 _connectionResult.Text =
-                    $"Subscribed to extension {s.ExtensionNumber} over SIP ({s.SipTransport.ToUpperInvariant()}). " +
+                    $"Subscribed to extension {s.ExtensionNumber} over SIP ({s.SipTransport.ToUpperInvariant()}" +
+                    $"{(s.SipProxy.Length > 0 ? " through the SBC at " + s.SipProxy : "")}). " +
                     $"Right now: {(state.Activity == CallActivity.None ? "not on a call" : state.Activity.ToString())}." +
                     (sip.Registered ? " The PBX required a registration, so the light is registered and declines calls." : "");
                 return;

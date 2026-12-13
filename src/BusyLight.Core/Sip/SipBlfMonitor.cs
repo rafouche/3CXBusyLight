@@ -19,7 +19,138 @@ public sealed record SipOptions(
     string Password,
     int ExpiresSec = 300,
     /// <summary>auto = register only if the PBX refuses a subscribe-only client; never; always.</summary>
-    string RegisterMode = "auto");
+    string RegisterMode = "auto",
+    /// <summary>
+    /// Outbound proxy (a 3CX SBC on the LAN): connect here instead of to Server. SIP addresses still
+    /// use Server, so the SBC knows which PBX the request is for. Null = connect straight to Server.
+    /// </summary>
+    string? ProxyHost = null,
+    int ProxyPort = 0,
+    /// <summary>Use UDP instead of TCP (UseTls must be false). What a 3CX SBC expects from local phones.</summary>
+    bool UseUdp = false);
+
+/// <summary>One SIP connection: TCP/TLS stream or a connected UDP socket.</summary>
+internal interface ISipTransport : IAsyncDisposable
+{
+    string Name { get; }           // TCP, TLS or UDP, as written in Via
+    bool Reliable { get; }         // false = requests must be retransmitted until answered
+    IPEndPoint Local { get; }
+    Task SendAsync(byte[] bytes, CancellationToken ct);
+    /// <summary>Next SIP message; null when the far end closed the connection.</summary>
+    Task<SipMessage?> ReadAsync(CancellationToken ct);
+}
+
+internal sealed class StreamSipTransport : ISipTransport
+{
+    private readonly TcpClient _tcp;
+    private readonly Stream _stream;
+    private readonly SipStreamReader _reader;
+
+    private StreamSipTransport(TcpClient tcp, Stream stream, bool tls)
+    {
+        _tcp = tcp;
+        _stream = stream;
+        _reader = new SipStreamReader(stream);
+        Name = tls ? "TLS" : "TCP";
+        Local = (IPEndPoint)tcp.Client.LocalEndPoint!;
+    }
+
+    public string Name { get; }
+    public bool Reliable => true;
+    public IPEndPoint Local { get; }
+
+    public static async Task<StreamSipTransport> ConnectAsync(string host, int port, bool tls, CancellationToken ct)
+    {
+        var tcp = new TcpClient { NoDelay = true };
+        try
+        {
+            await tcp.ConnectAsync(host, port, ct).ConfigureAwait(false);
+            Stream stream = tcp.GetStream();
+            if (tls)
+            {
+                var secure = new SslStream(stream, leaveInnerStreamOpen: false);
+                await secure.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, ct).ConfigureAwait(false);
+                stream = secure;
+            }
+            return new StreamSipTransport(tcp, stream, tls);
+        }
+        catch
+        {
+            tcp.Dispose();
+            throw;
+        }
+    }
+
+    public async Task SendAsync(byte[] bytes, CancellationToken ct)
+    {
+        await _stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+        await _stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task<SipMessage?> ReadAsync(CancellationToken ct) => _reader.ReadAsync(ct);
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stream.DisposeAsync().ConfigureAwait(false);
+        _tcp.Dispose();
+    }
+}
+
+internal sealed class UdpSipTransport : ISipTransport
+{
+    private readonly Socket _socket;
+    private readonly byte[] _buffer = new byte[65535];
+
+    private UdpSipTransport(Socket socket)
+    {
+        _socket = socket;
+        Local = (IPEndPoint)socket.LocalEndPoint!;
+    }
+
+    public string Name => "UDP";
+    public bool Reliable => false;
+    public IPEndPoint Local { get; }
+
+    public static async Task<UdpSipTransport> ConnectAsync(string host, int port, CancellationToken ct)
+    {
+        var addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        var address = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.FirstOrDefault()
+            ?? throw new SocketException((int)SocketError.HostNotFound);
+        var socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            // "Connecting" a UDP socket only fixes the far end, which also tells us our own LAN address.
+            await socket.ConnectAsync(new IPEndPoint(address, port), ct).ConfigureAwait(false);
+            return new UdpSipTransport(socket);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    public async Task SendAsync(byte[] bytes, CancellationToken ct) =>
+        await _socket.SendAsync(bytes, SocketFlags.None, ct).ConfigureAwait(false);
+
+    public async Task<SipMessage?> ReadAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            var length = await _socket.ReceiveAsync(_buffer.AsMemory(), SocketFlags.None, ct).ConfigureAwait(false);
+            // One datagram holds one message. Keep-alive datagrams (blank lines) parse to nothing: skip them.
+            using var datagram = new MemoryStream(_buffer, 0, length, writable: false);
+            var message = await new SipStreamReader(datagram).ReadAsync(ct).ConfigureAwait(false);
+            if (message != null) return message;
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _socket.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
 
 /// <summary>
 /// SIP mode: no API, no relay. Opens one TCP/TLS connection to the PBX and SUBSCRIBEs to the
@@ -199,39 +330,37 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
 
     private async Task SessionAsync(CancellationToken ct)
     {
-        using var tcp = new TcpClient { NoDelay = true };
+        var connectHost = string.IsNullOrWhiteSpace(_options.ProxyHost) ? _options.Server : _options.ProxyHost!;
+        var connectPort = string.IsNullOrWhiteSpace(_options.ProxyHost) || _options.ProxyPort <= 0 ? _options.Port : _options.ProxyPort;
+        ISipTransport link;
         using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             connectTimeout.CancelAfter(TimeSpan.FromSeconds(10));
             try
             {
-                await tcp.ConnectAsync(_options.Server, _options.Port, connectTimeout.Token).ConfigureAwait(false);
+                link = _options.UseUdp
+                    ? await UdpSipTransport.ConnectAsync(connectHost, connectPort, connectTimeout.Token).ConfigureAwait(false)
+                    : await StreamSipTransport.ConnectAsync(connectHost, connectPort, _options.UseTls, connectTimeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new TimeoutException($"no answer from {_options.Server}:{_options.Port}.");
+                throw new TimeoutException($"no answer from {connectHost}:{connectPort}.");
             }
         }
+        await using var linkScope = link.ConfigureAwait(false);
 
-        Stream stream = tcp.GetStream();
-        if (_options.UseTls)
-        {
-            var tls = new SslStream(stream, leaveInnerStreamOpen: false);
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = _options.Server }, ct).ConfigureAwait(false);
-            stream = tls;
-        }
-        await using var streamScope = stream.ConfigureAwait(false);
-
-        var local = (IPEndPoint)tcp.Client.LocalEndPoint!;
+        var local = link.Local;
         // Where the PBX should send NOTIFYs. Starts as our local address; replaced with the public
         // address the PBX saw (Via received/rport) so it also works from behind NAT.
         var contactHost = FormatHost(local.Address);
         var contactPort = local.Port;
         var viaHost = contactHost + ":" + local.Port;
-        var transport = _options.UseTls ? "TLS" : "TCP";
+        var transport = link.Name;
         var targetUri = $"sip:{_options.Extension}@{_options.Server}";
         var dialogs = new DialogInfoTracker();
-        var reader = new SipStreamReader(stream);
+        // Requests waiting for a final answer. Over UDP they are re-sent (0.5 s, 1 s, 2 s, 4 s, ...) because
+        // datagrams can be lost; on any transport the session is abandoned if no answer comes at all.
+        var awaiting = new Dictionary<string, (byte[] Bytes, DateTime ResendAt, double IntervalSec, DateTime GiveUpAt)>();
 
         Subscription current = new();
         var register = _options.RegisterMode == "always" || (_registerFallback && _options.RegisterMode != "never");
@@ -245,9 +374,15 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
 
         async Task SendAsync(byte[] bytes)
         {
-            await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            await link.SendAsync(bytes, ct).ConfigureAwait(false);
             lastSent = DateTime.UtcNow;
+        }
+
+        Task SendRequestAsync(Subscription dialog, string method, byte[] bytes)
+        {
+            var sentAt = DateTime.UtcNow;
+            awaiting[$"{dialog.CallId}|{dialog.CSeq} {method}"] = (bytes, sentAt.AddSeconds(0.5), 0.5, sentAt.AddSeconds(32));
+            return SendAsync(bytes);
         }
 
         Task SendSubscribeAsync(Subscription sub, string? authorizationName = null, string? authorizationValue = null)
@@ -267,7 +402,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 new("User-Agent", UserAgent),
             };
             if (authorizationName != null) headers.Add(new(authorizationName, authorizationValue!));
-            return SendAsync(SipMessage.Build($"SUBSCRIBE {targetUri} SIP/2.0", headers));
+            return SendRequestAsync(sub, "SUBSCRIBE", SipMessage.Build($"SUBSCRIBE {targetUri} SIP/2.0", headers));
         }
 
         Task SendRegisterAsync(string? authorizationName = null, string? authorizationValue = null)
@@ -287,7 +422,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 new("User-Agent", UserAgent),
             };
             if (authorizationName != null) headers.Add(new(authorizationName, authorizationValue!));
-            return SendAsync(SipMessage.Build($"REGISTER {registerUri} SIP/2.0", headers));
+            return SendRequestAsync(registration, "REGISTER", SipMessage.Build($"REGISTER {registerUri} SIP/2.0", headers));
         }
 
         Task ReplyAsync(SipMessage request, int code, string reason)
@@ -311,7 +446,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             subscribeSent = true;
             await SendSubscribeAsync(current).ConfigureAwait(false);
         }
-        var pendingRead = reader.ReadAsync(ct);
+        var pendingRead = link.ReadAsync(ct);
         try
         {
             await PumpAsync().ConfigureAwait(false);
@@ -327,12 +462,21 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
         {
         while (true)
         {
-            var finished = await Task.WhenAny(pendingRead, Task.Delay(1000, ct)).ConfigureAwait(false);
+            var finished = await Task.WhenAny(pendingRead, Task.Delay(250, ct)).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             var now = DateTime.UtcNow;
 
             if (finished != pendingRead)
             {
+                foreach (var (key, request) in awaiting.ToArray())
+                {
+                    if (now >= request.GiveUpAt) throw new TimeoutException($"no reply from {connectHost}:{connectPort}.");
+                    if (link.Reliable || now < request.ResendAt) continue;
+                    var interval = Math.Min(request.IntervalSec * 2, 4);
+                    awaiting[key] = (request.Bytes, now.AddSeconds(interval), interval, request.GiveUpAt);
+                    await SendAsync(request.Bytes).ConfigureAwait(false);
+                }
+
                 if (now >= reregisterAt)
                 {
                     reregisterAt = DateTime.MaxValue;
@@ -362,7 +506,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
 
             var message = await pendingRead.ConfigureAwait(false);
             if (message == null) return; // closed by the PBX
-            pendingRead = reader.ReadAsync(ct);
+            pendingRead = link.ReadAsync(ct);
             var callId = message.Header("Call-ID");
 
             if (!message.IsResponse)
@@ -410,6 +554,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             var status = message.StatusCode;
             if (status < 200) continue;
             var cseq = message.Header("CSeq") ?? "";
+            awaiting.Remove($"{callId}|{cseq.Trim()}");
 
             if (callId == registration.CallId && cseq.EndsWith("REGISTER", StringComparison.OrdinalIgnoreCase))
             {

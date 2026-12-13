@@ -20,9 +20,10 @@ Desk PC: 3CXBusyLight.exe  --(HTTPS, relay key)-->  busylight-relay (Cloudflare)
 
 **Download:** the current build is [`release/3CXBusyLight.exe`](release/3CXBusyLight.exe) (open it on
 GitHub and click **Download raw file**). Run it; it installs itself (section 4, Option A). The SHA-256
-is in `release/3CXBusyLight.exe.sha256.txt`. The file is not code-signed, so SmartScreen may warn on
-first run: **More info > Run anyway**. `Build-3CXBusyLight.ps1` writes local builds to `dist\`; copy a
-tested build over `release\3CXBusyLight.exe` to publish it.
+is in `release/3CXBusyLight.exe.sha256.txt`. The committed build is **not code-signed yet** (signing needs Altec's Artifact Signing account, see
+section 4), so SmartScreen may warn on a browser-downloaded copy: **More info > Run anyway**, or
+right-click > Properties > **Unblock** first. Copies pushed by NinjaOne do not get the warning.
+`Build-3CXBusyLight.ps1 -UpdateRelease` builds, signs and refreshes `release\`.
 
 The app has three ways to learn the extension's state (`connection_mode`):
 
@@ -176,12 +177,30 @@ client. The pilot answers the open questions listed at the end of this section.
    - **Connect through:** `SIP busy lamp (BLF)`
    - **Extension number:** the user's extension
    - **SIP server:** the PBX FQDN, for example `mycompany.3cx.us`
+   - **SBC address:** blank, unless the site has a 3CX SBC (see "Through an SBC" below)
    - **Transport:** `tcp`, or `tls` if the PBX has a valid certificate and 5061 is open
    - **SIP auth ID / SIP password:** from step 2
    - **Credentials ext.:** leave blank
 5. On the **Busy Light** tab confirm **Colors** is `Simple` (the default).
 6. Click **Test Connection**. Expected: `Subscribed to extension 105 over SIP (TCP). Right now: not on a call.`
 7. **Save.**
+
+**Through an SBC.** If the site has a 3CX SBC (Windows, Raspberry Pi or SBC appliance), send the light
+through it like the desk phones. The desk then talks only to the SBC on the LAN, the SBC carries it
+to the PBX inside its existing tunnel, no SIP port has to be opened from the site to the PBX, and the
+"block WAN / LAN only" restrictions can stay on.
+
+- **SIP server:** still the PBX FQDN (the SBC uses it to route the request).
+- **SBC address:** the SBC's LAN IP, for example `192.168.1.50` (add `:port` if it is not 5060).
+- **Transport:** `udp` (selected automatically when you fill in the SBC address). A 3CX SBC listens
+  for local phones on UDP 5060 by default; use `tcp` only if the site's phones are set to SIP/TCP.
+- Test Connection then reads `Subscribed to extension 105 over SIP (UDP through the SBC at ...)`.
+- Windows Firewall: no inbound rule is needed; replies come back on the socket the app opened.
+
+**Not yet confirmed on a live SBC:** that the SBC forwards a BLF subscription from a device it did not
+provision. If Test Connection times out, check the SBC is reachable (`Test-NetConnection` does not test
+UDP; check the SBC's log for the request instead) and send the app log to the developer. Over UDP a
+dead SBC is noticed only when the app next renews (up to 4 minutes), not instantly as with TCP.
 
 **Do not guess the password.** 3CX blacklists an IP address after repeated failed SIP logins, which
 would take every phone at that site offline. The app protects against this: after a rejected login it
@@ -234,6 +253,36 @@ winget install Microsoft.DotNet.SDK.8
 .\Build-3CXBusyLight.ps1        # runs the unit tests, then writes .\dist\3CXBusyLight.exe
 ```
 
+**Code signing (Azure Artifact Signing).** Order of operations:
+
+1. In Azure, create an **Artifact Signing account** (formerly Trusted Signing; about $9.99/month),
+   complete **identity validation** for Altec (this can take days; start it first), and create a
+   **Public Trust certificate profile**.
+2. Give the engineer who builds the **certificate profile signer** role on that account (the role is
+   named "Artifact Signing Certificate Profile Signer"; older tenants show "Trusted Signing ...").
+3. On the build PC, once:
+   ```powershell
+   winget install -e --id Microsoft.Azure.ArtifactSigningClientTools   # SignTool + signing dlib
+   winget install -e --id Microsoft.AzureCLI
+   az login
+   ```
+4. Fill in `signing.config.json`: `Endpoint` (must match the account's region, for example
+   `https://eus.codesigning.azure.net/`), `CodeSigningAccountName`, `CertificateProfileName`. The file
+   holds no secrets and can be committed.
+5. Build:
+   ```powershell
+   .\Build-3CXBusyLight.ps1 -Sign                  # fails rather than produce an unsigned exe
+   .\Build-3CXBusyLight.ps1 -Sign -UpdateRelease   # also refreshes release\ ready to commit
+   ```
+
+Verify: the script ends with `Signed and verified.`; in Explorer the exe's Properties > **Digital
+Signatures** tab shows Altec. Exit codes: `4` signing not configured or tools not found, `5` signing or
+verification failed (usually not signed in, missing role, or wrong `Endpoint` region).
+
+A signature does **not** clear SmartScreen on day one: Microsoft builds reputation per publisher over
+weeks of clean installs. Until then, deploy through NinjaOne or unblock the file. The signing step has
+been syntax-checked only; it has not been run against a real signing account yet.
+
 ### Option A: run the exe (standard)
 
 1. Copy `3CXBusyLight.exe` to the PC (Downloads is fine) and double-click it **as the user** (not as
@@ -284,7 +333,7 @@ Each value resolves as: CLI parameter, then NinjaOne script variable (`busylight
 `busylightRelayKey`, `busylightExtension`, `busylightDeviceModel`, `busylightWebhookHost`,
 `busylightSourcePath`; for direct mode `busylightConnectionMode`, `busylightPbxUrl`,
 `busylightClientId`, `busylightApiKey`; for SIP mode `busylightSipServer`, `busylightSipTransport`,
-`busylightSipAuthId`, `busylightSipPassword`, `busylightSipFromExtension`; and `busylightLightScheme`),
+`busylightSipAuthId`, `busylightSipPassword`, `busylightSipFromExtension`, `busylightSipProxy`, `busylightSipRegister`; and `busylightLightScheme`),
 then default. Blank values are left unchanged, so
 re-running with only `-SourcePath` upgrades the exe and keeps the configuration.
 
@@ -345,7 +394,8 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 |---|---|---|
 | `connection_mode` | `sip` | `sip`, `relay` or `direct` |
 | `sip_server` | | SIP mode: PBX host, optionally `host:port`. Default port 5060 (tcp) / 5061 (tls). |
-| `sip_transport` | `tcp` | SIP mode: `tcp` or `tls`. UDP is not supported. |
+| `sip_transport` | `tcp` | SIP mode: `tcp`, `tls` or `udp` (use `udp` through a 3CX SBC). |
+| `sip_proxy` | | SIP mode: LAN address of a 3CX SBC / outbound proxy, `host` or `host:port`. Blank = straight to the PBX. |
 | `sip_auth_id` | | SIP mode: SIP authentication ID from section 3c |
 | `sip_password` | | SIP mode: SIP password. Encrypted like `relay_key`. |
 | `sip_register` | `auto` | SIP mode: `auto` (register only if the PBX refuses subscribe-only), `never`, `always`. See section 3c. |
@@ -454,7 +504,7 @@ Project layout:
 Adding a new USB light: subclass `HidBusyLightDriver` in `UsbDrivers.cs` (USB IDs + `BuildReport`), add a
 `case` in `DriverCatalog.Create`, and add a row to `DriverCatalog.Models`.
 
-Tests: `dotnet test` (79 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
+Tests: `dotnet test` (81 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
 Available, Ringing, active mobile-app call and DND/Away with mocked 3CX responses, plus the ActiveCalls
 fallback, token refresh, long polling, PBX outage, each USB packet format, USB unplug recovery and the
 webhook presets.
@@ -471,7 +521,7 @@ webhook presets.
 | SIP: "rejected the SIP authentication ID or password" | Wrong auth ID (it is not the extension number) or password, or the extension's SIP password was changed. The app waits 5 minutes before retrying on purpose; fix the values first. |
 | SIP: "SIP 403" / "SIP 489" / other SIP status | The PBX refused the subscription even after the registration fallback (or Registration is set to Never). See the end of section 3c. |
 | No real light yet, or unsure the light is the problem | Set **Busy light** to **On-screen light**. If the on-screen light follows calls, the connection is good and the fault is the hardware or model selection. |
-| SIP: cannot connect / no answer in time | TCP 5060 (or 5061 for tls) blocked between the desk and the PBX, remote SIP blocked for the user, or the PC's public IP is on the 3CX IP blacklist. |
+| SIP: cannot connect / no answer in time | With an SBC: wrong SBC address, SBC service stopped, or transport mismatch (try `udp`, then `tcp`). Without: TCP 5060 (or 5061 for tls) blocked between the desk and the PBX, remote SIP blocked for the user, or the PC's public IP is on the 3CX IP blacklist. |
 | SIP: light never shows amber/green | Expected. SIP mode knows call state only. Use relay or direct mode for DND/Away. |
 | "3CX rejected the API credentials" | Direct mode: Client ID / API key typo, or the API client was deleted. |
 | "Extension N was not returned by the PBX" | Wrong number, or the API client's role/department cannot see that user. Raise the role one step. |

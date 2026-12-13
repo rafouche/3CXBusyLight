@@ -18,6 +18,7 @@ public static class SettingDefinitions
     public const string SipPassword = "sip_password";
     public const string SipFromExtension = "sip_from_extension";
     public const string SipRegister = "sip_register";
+    public const string SipProxy = "sip_proxy";
     public const string PbxUrl = "pbx_url";
     public const string ClientId = "client_id";
     public const string ClientKey = "client_secret";
@@ -52,7 +53,9 @@ public static class SettingDefinitions
         new SettingDefinition(SipServer, "",
             "sip mode: PBX host name, optionally with a port, for example mycompany.3cx.us or mycompany.3cx.us:5061. Default port is 5060 (tcp) or 5061 (tls)."),
         new SettingDefinition(SipTransport, "tcp",
-            "sip mode: tcp or tls."),
+            "sip mode: tcp, tls or udp. Use udp through a 3CX SBC (its default for local phones)."),
+        new SettingDefinition(SipProxy, "",
+            "sip mode: address of a 3CX SBC (or other SIP outbound proxy) on the local network, for example 192.168.1.50 or 192.168.1.50:5060. The app connects to it instead of straight to the PBX; sip_server stays the PBX name. Blank = connect straight to the PBX."),
         new SettingDefinition(SipAuthId, "",
             "sip mode: the extension's SIP Authentication ID (3CX Admin Console > Users > the user > IP Phone / phone provisioning). Not the extension number."),
         new SettingDefinition(SipPassword, "",

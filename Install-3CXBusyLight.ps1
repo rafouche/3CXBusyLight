@@ -39,7 +39,12 @@
     Env: busylightSipServer
 
 .PARAMETER SipTransport
-    SIP mode only. tcp (default, port 5060) or tls (port 5061). Env: busylightSipTransport
+    SIP mode only. tcp (default, port 5060), tls (port 5061) or udp (port 5060; use with an SBC).
+    Env: busylightSipTransport
+
+.PARAMETER SipProxy
+    SIP mode only. LAN address of a 3CX SBC to connect through, for example 192.168.1.50.
+    SipServer stays the PBX name. Blank = connect straight to the PBX. Env: busylightSipProxy
 
 .PARAMETER SipAuthId
     SIP mode only. The extension's SIP authentication ID (not the extension number).
@@ -117,8 +122,9 @@ param(
     [ValidateSet('', 'sip', 'relay', 'direct')]
     [string]$ConnectionMode,
     [string]$SipServer,
-    [ValidateSet('', 'tcp', 'tls')]
+    [ValidateSet('', 'tcp', 'tls', 'udp')]
     [string]$SipTransport,
+    [string]$SipProxy,
     [string]$SipAuthId,
     [string]$SipPassword,
     [string]$SipFromExtension,
@@ -160,6 +166,7 @@ $RelayKey    = Resolve-Setting $RelayKey    'busylightRelayKey'
 $ConnectionMode = Resolve-Setting $ConnectionMode 'busylightConnectionMode'
 $SipServer   = Resolve-Setting $SipServer   'busylightSipServer'
 $SipTransport = Resolve-Setting $SipTransport 'busylightSipTransport'
+$SipProxy    = Resolve-Setting $SipProxy    'busylightSipProxy'
 $SipAuthId   = Resolve-Setting $SipAuthId   'busylightSipAuthId'
 $SipPassword = Resolve-Setting $SipPassword 'busylightSipPassword'
 $SipFromExtension = Resolve-Setting $SipFromExtension 'busylightSipFromExtension'
@@ -234,6 +241,7 @@ try {
         relay_key        = $RelayKey
         sip_server       = $SipServer
         sip_transport    = $SipTransport
+        sip_proxy        = $SipProxy
         sip_auth_id      = $SipAuthId
         sip_password     = $SipPassword
         sip_from_extension = $SipFromExtension

@@ -434,6 +434,127 @@ public class SipTests
     }
 }
 
+/// <summary>Plays a 3CX SBC: a UDP listener on the LAN that the desk talks to instead of the PBX.</summary>
+internal sealed class FakeUdpSbc : IDisposable
+{
+    private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+    private readonly CancellationTokenSource _cts = new();
+    public int Port => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+    public int DropFirst;                        // lose this many datagrams, to prove retransmission
+    public readonly List<SipMessage> Requests = new();
+    public readonly List<SipMessage> Replies = new();
+    private IPEndPoint? _client;
+    private SipMessage? _accepted;
+
+    public FakeUdpSbc() => _ = Task.Run(LoopAsync);
+
+    private static async Task<SipMessage?> ParseAsync(byte[] bytes) =>
+        await new SipStreamReader(new MemoryStream(bytes)).ReadAsync(CancellationToken.None);
+
+    private async Task LoopAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                var packet = await _udp.ReceiveAsync(_cts.Token);
+                var message = await ParseAsync(packet.Buffer);
+                if (message == null) continue;                         // keep-alive
+                if (message.IsResponse) { lock (Replies) Replies.Add(message); continue; }
+                if (DropFirst > 0) { DropFirst--; continue; }
+                lock (Requests) Requests.Add(message);
+                _client = packet.RemoteEndPoint;
+                if (message.Header("Authorization") == null)
+                {
+                    await ReplyAsync(message, 401, new("WWW-Authenticate", "Digest realm=\"3CXPhoneSystem\", nonce=\"abc123\", algorithm=MD5"));
+                    continue;
+                }
+                _accepted = message;
+                await ReplyAsync(message, 200, new("Expires", "300"));
+                await NotifyAsync("");
+            }
+        }
+        catch { /* stopping */ }
+    }
+
+    private Task ReplyAsync(SipMessage request, int code, KeyValuePair<string, string> extra)
+    {
+        var headers = new List<KeyValuePair<string, string>>
+        {
+            new("Via", request.Header("Via")!), new("From", request.Header("From")!),
+            new("To", request.Header("To") + ";tag=sbc"), new("Call-ID", request.Header("Call-ID")!),
+            new("CSeq", request.Header("CSeq")!), extra,
+        };
+        return _udp.SendAsync(SipMessage.Build($"SIP/2.0 {code} X", headers), _client!).AsTask();
+    }
+
+    public Task NotifyAsync(string dialogs)
+    {
+        var sub = _accepted!;
+        var headers = new List<KeyValuePair<string, string>>
+        {
+            new("Via", $"SIP/2.0/UDP 127.0.0.1:{Port};branch=z9hG4bK{Guid.NewGuid():N}"),
+            new("From", sub.Header("To") + ";tag=sbc"), new("To", sub.Header("From")!),
+            new("Call-ID", sub.Header("Call-ID")!), new("CSeq", "1 NOTIFY"), new("Event", "dialog"),
+            new("Subscription-State", "active;expires=300"), new("Content-Type", "application/dialog-info+xml"),
+        };
+        return _udp.SendAsync(SipMessage.Build("NOTIFY sip:105@127.0.0.1 SIP/2.0", headers, FakeSipPbx.DialogInfo(dialogs)), _client!).AsTask();
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _udp.Dispose();
+    }
+}
+
+public class SipSbcTests
+{
+    [Fact]
+    public async Task Udp_through_an_sbc_addresses_the_pbx_and_survives_a_lost_packet()
+    {
+        using var sbc = new FakeUdpSbc { DropFirst = 1 };
+        var options = new SipOptions("acme.3cx.us", 5060, false, "105", "105", "authid", "pw",
+            ProxyHost: "127.0.0.1", ProxyPort: sbc.Port, UseUdp: true);
+        await using var monitor = new SipBlfMonitor(options, NullLog.Instance);
+
+        var first = await monitor.GetSnapshotAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(CallActivity.None, first.Activity);
+
+        await sbc.NotifyAsync(FakeSipPbx.Dialog("d1", "confirmed", "recipient"));
+        var next = await monitor.GetSnapshotAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(CallActivity.OnCall, next.Activity);
+
+        // The packet went to the SBC, but every SIP address names the PBX so the SBC can route it.
+        var subscribe = sbc.Requests[0];
+        Assert.StartsWith("SUBSCRIBE sip:105@acme.3cx.us SIP/2.0", subscribe.StartLine);
+        Assert.Contains("@acme.3cx.us>", subscribe.Header("From"));
+        Assert.StartsWith("SIP/2.0/UDP 127.0.0.1:", subscribe.Header("Via"));
+        Assert.Contains("transport=udp", subscribe.Header("Contact"));
+        await Task.Delay(100);
+        lock (sbc.Replies) Assert.All(sbc.Replies, r => Assert.Equal(200, r.StatusCode));
+    }
+
+    [Fact]
+    public void Sbc_settings_validate_and_map_to_options()
+    {
+        var s = new AppSettings
+        {
+            ConnectionMode = "sip", ExtensionNumber = "105", SipServer = "acme.3cx.us",
+            SipAuthId = "abc", SipPassword = "pw", SipTransport = "udp", SipProxy = "192.168.1.50",
+        };
+        Assert.Empty(s.Validate());
+        var options = s.ToSipOptions();
+        Assert.Equal(("acme.3cx.us", "192.168.1.50", 5060, true), (options.Server, options.ProxyHost, options.ProxyPort, options.UseUdp));
+        s.SipProxy = "192.168.1.50:5070";
+        Assert.Equal(5070, s.ToSipOptions().ProxyPort);
+        s.SipProxy = "not a host!";
+        Assert.NotEmpty(s.Validate());
+        s.SipProxy = "";
+        Assert.Null(s.ToSipOptions().ProxyHost);
+    }
+}
+
 public class LightSchemeTests
 {
     [Fact]
