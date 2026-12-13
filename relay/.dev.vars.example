@@ -1,0 +1,5 @@
+# Local development only: copy to .dev.vars (gitignored) and run "npx wrangler dev".
+# Points the "example" tenant at the mock PBX started with: node test/mock-pbx.mjs
+TENANTS={"example":{"pbxUrl":"http://127.0.0.1:9911","clientId":"busylightrelay","extensions":"*"}}
+PBX_SECRET_EXAMPLE=mock-pbx-api-key
+RELAY_KEY_EXAMPLE=local-dev-relay-key-0123456789abcdef

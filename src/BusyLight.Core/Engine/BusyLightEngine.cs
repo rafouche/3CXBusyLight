@@ -28,7 +28,6 @@ public sealed class BusyLightEngine : IAsyncDisposable
     private Task? _loop;
     private volatile bool _paused;
     private volatile bool _forceApply;
-    private volatile bool _presenceStale = true;
 
     public event Action<EngineStatus>? StatusChanged;
 
@@ -60,7 +59,6 @@ public sealed class BusyLightEngine : IAsyncDisposable
     {
         _log.Info("Reconnect requested.");
         _pbx.Reset();
-        _presenceStale = true;
         _forceApply = true;
         Nudge();
     }
@@ -98,12 +96,12 @@ public sealed class BusyLightEngine : IAsyncDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
-        _log.Info($"Monitoring extension {_settings.ExtensionNumber} on {_settings.PbxBaseUri}; light: {_driver.DisplayName}.");
+        var via = _settings.ConnectionMode == "relay" ? $"relay {_settings.RelayBaseUri}" : $"PBX {_settings.PbxBaseUri}";
+        _log.Info($"Monitoring extension {_settings.ExtensionNumber} via {via}; light: {_driver.DisplayName}.");
         var failures = 0;
         string? profile = null;
         string? lastLoggedError = null;
         LightState? applied = null;
-        var lastPresence = DateTime.MinValue;
         var lastRefresh = DateTime.UtcNow;
 
         while (!ct.IsCancellationRequested)
@@ -118,14 +116,9 @@ public sealed class BusyLightEngine : IAsyncDisposable
             string? error = null;
             try
             {
-                if (_presenceStale || DateTime.UtcNow - lastPresence >= TimeSpan.FromSeconds(_settings.PresencePollIntervalSec))
-                {
-                    profile = await _pbx.GetProfileNameAsync(ct).ConfigureAwait(false);
-                    lastPresence = DateTime.UtcNow;
-                    _presenceStale = false;
-                }
-                var activity = await _pbx.GetCallActivityAsync(ct).ConfigureAwait(false);
-                state = StateMapper.Map(activity, profile, _settings.AvailableProfiles);
+                var snapshot = await _pbx.GetSnapshotAsync(ct).ConfigureAwait(false);
+                profile = snapshot.ProfileName;
+                state = StateMapper.Map(snapshot.Activity, profile, _settings.AvailableProfiles);
 
                 if (failures > 0) _log.Info("Connection to the PBX restored.");
                 failures = 0;
@@ -171,6 +164,8 @@ public sealed class BusyLightEngine : IAsyncDisposable
     {
         var poll = _settings.PollIntervalSec;
         if (failures > 0) return TimeSpan.FromSeconds(Math.Min(30, poll * Math.Pow(2, Math.Min(failures, 6))));
+        // Relay mode: the request itself waits for the next change, so ask again almost immediately.
+        if (_pbx.IsPush) return TimeSpan.FromMilliseconds(250);
         // With push events flowing, polling is only a safety net.
         return TimeSpan.FromSeconds(_pushConnected() ? Math.Max(poll, 5) : poll);
     }

@@ -4,13 +4,23 @@ namespace BusyLight.Core.Pbx;
 
 public enum CallActivity { None, Ringing, OnCall }
 
-/// <summary>What the engine needs from the PBX. Implemented by ThreeCxClient; faked in tests.</summary>
+/// <summary>One reading of an extension: live call activity plus its 3CX status profile name.</summary>
+public sealed record PbxSnapshot(CallActivity Activity, string? ProfileName, string? DisplayName);
+
+/// <summary>
+/// What the engine needs to know about the extension. Two implementations:
+/// RelayClient (asks the Altec busylight relay) and ThreeCxClient (talks to the PBX directly).
+/// </summary>
 public interface IPbxMonitor
 {
-    /// <summary>Current 3CX status profile name of the extension, e.g. "Available", "Away", "Out of office".</summary>
-    Task<string?> GetProfileNameAsync(CancellationToken ct);
+    /// <summary>Current state. Throws when it cannot be determined.</summary>
+    Task<PbxSnapshot> GetSnapshotAsync(CancellationToken ct);
 
-    Task<CallActivity> GetCallActivityAsync(CancellationToken ct);
+    /// <summary>
+    /// True when GetSnapshotAsync itself waits for the next change (long poll), so the engine should
+    /// call it again straight away instead of sleeping for the poll interval.
+    /// </summary>
+    bool IsPush { get; }
 
     /// <summary>Forget cached tokens and any fallback decisions (used by Reconnect Now and after sleep/wake).</summary>
     void Reset();

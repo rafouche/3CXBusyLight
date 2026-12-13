@@ -12,9 +12,8 @@ public class ThreeCxStateTests
     private static async Task<LightState> ResolveAsync(FakePbx pbx, string callSource = "auto")
     {
         var (client, _) = pbx.CreateClient(callSource);
-        var profile = await client.GetProfileNameAsync(CancellationToken.None);
-        var activity = await client.GetCallActivityAsync(CancellationToken.None);
-        return StateMapper.Map(activity, profile, AvailableProfiles);
+        var snapshot = await client.GetSnapshotAsync(CancellationToken.None);
+        return StateMapper.Map(snapshot.Activity, snapshot.ProfileName, AvailableProfiles);
     }
 
     [Fact]
@@ -168,7 +167,7 @@ public class ThreeCxStateTests
     {
         var pbx = new FakePbx { UsersJson = Payloads.NoUsers };
         var (client, _) = pbx.CreateClient();
-        var ex = await Assert.ThrowsAsync<PbxApiException>(() => client.GetProfileNameAsync(CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<PbxApiException>(() => client.GetSnapshotAsync(CancellationToken.None));
         Assert.Contains("Extension 105", ex.Message);
     }
 

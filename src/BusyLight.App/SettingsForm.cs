@@ -16,10 +16,14 @@ internal sealed class SettingsForm : Form
     private readonly ConfigStore _store;
     private readonly ILog _log;
     private readonly HttpClient _pbxHttp;
+    private readonly HttpClient _relayHttp;
     private readonly HttpClient _lightHttp;
     private readonly AppSettings _loaded;
 
-    // 3CX tab
+    // Connection tab
+    private readonly ComboBox _mode = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly TextBox _relayUrl = new();
+    private readonly TextBox _relayKey = new() { UseSystemPasswordChar = true };
     private readonly TextBox _pbxUrl = new();
     private readonly TextBox _clientId = new();
     private readonly TextBox _clientKey = new() { UseSystemPasswordChar = true };
@@ -60,11 +64,12 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _logLevel = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _autoStart = new() { Text = "Start with Windows", AutoSize = true };
 
-    public SettingsForm(ConfigStore store, ILog log, HttpClient pbxHttp, HttpClient lightHttp)
+    public SettingsForm(ConfigStore store, ILog log, HttpClient pbxHttp, HttpClient relayHttp, HttpClient lightHttp)
     {
         _store = store;
         _log = log;
         _pbxHttp = pbxHttp;
+        _relayHttp = relayHttp;
         _lightHttp = lightHttp;
         _loaded = AppSettings.Load(store);
 
@@ -130,27 +135,49 @@ internal sealed class SettingsForm : Form
         table.SetColumnSpan(control, 2);
     }
 
+    private bool RelayMode => _mode.SelectedIndex != 1;
+
     private TabPage BuildPbxTab()
     {
         var table = NewTable();
+        _mode.Items.AddRange(new object[] { "Busylight relay (recommended)", "Direct to the 3CX PBX" });
+        AddRow(table, "Connect through", _mode);
+        AddRow(table, "Extension number", _extension);
+
         AddWide(table, new Label
         {
-            AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 3, 3, 10),
-            Text = "Create an API client in the 3CX Admin Console under Integrations > API (see README), then enter its details here.",
+            AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
+            Text = "Relay: this PC holds no phone-system credentials, only a relay key for this site.",
+        });
+        AddRow(table, "Relay URL", _relayUrl);
+        AddRow(table, "Relay key", _relayKey);
+
+        AddWide(table, new Label
+        {
+            AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
+            Text = "Direct: needs its own API client in the 3CX Admin Console under Integrations > API (see README).",
         });
         AddRow(table, "PBX URL", _pbxUrl);
         AddRow(table, "Client ID", _clientId);
         AddRow(table, "API key", _clientKey);
-        AddRow(table, "Extension number", _extension);
         AddRow(table, "Poll interval (sec)", _pollInterval);
         AddWide(table, _testConnection);
         AddWide(table, _connectionResult);
         _pbxUrl.PlaceholderText = "https://mycompany.3cx.us";
+        _relayUrl.PlaceholderText = "https://busylight-relay.example.workers.dev";
         _testConnection.Click += async (_, _) => await TestConnectionAsync();
+        _mode.SelectedIndexChanged += (_, _) => OnModeChanged();
 
-        var page = new TabPage("3CX Phone System");
+        var page = new TabPage("Connection");
         page.Controls.Add(table);
         return page;
+    }
+
+    private void OnModeChanged()
+    {
+        _relayUrl.Enabled = _relayKey.Enabled = RelayMode;
+        _pbxUrl.Enabled = _clientId.Enabled = _clientKey.Enabled = _pollInterval.Enabled = !RelayMode;
+        _callSource.Enabled = _useWebSocket.Enabled = _presenceInterval.Enabled = !RelayMode;
     }
 
     private TabPage BuildLightTab()
@@ -231,6 +258,8 @@ internal sealed class SettingsForm : Form
 
     private void LoadValues()
     {
+        _relayUrl.Text = _loaded.RelayUrl;
+        _relayKey.PlaceholderText = _loaded.RelayKey.Length > 0 ? KeepStoredKey : "from the password manager";
         _pbxUrl.Text = _loaded.PbxUrl;
         _clientId.Text = _loaded.ClientId;
         _clientKey.PlaceholderText = _loaded.ClientKey.Length > 0 ? KeepStoredKey : "shown once when the API client is created";
@@ -259,6 +288,8 @@ internal sealed class SettingsForm : Form
         _colorUnknown.Text = ColorText(_loaded.ColorUnknown);
         _blinkInterval.Value = _loaded.BlinkIntervalMs;
         _logLevel.SelectedItem = _loaded.LogLevel is "debug" or "warn" or "error" ? _loaded.LogLevel : "info";
+        _mode.SelectedIndex = _loaded.ConnectionMode == "direct" ? 1 : 0;
+        OnModeChanged();
         _autoStart.Checked = AutoStart.IsEnabled || _loaded.Validate().Count > 0; // default on for a new install
 
         _offWhenAvailable.CheckedChanged += (_, _) =>
@@ -282,6 +313,9 @@ internal sealed class SettingsForm : Form
     {
         var s = new AppSettings
         {
+            ConnectionMode = RelayMode ? "relay" : "direct",
+            RelayUrl = _relayUrl.Text.Trim(),
+            RelayKey = _relayKey.Text.Length > 0 ? _relayKey.Text.Trim() : _loaded.RelayKey,
             PbxUrl = _pbxUrl.Text.Trim(),
             ClientId = _clientId.Text.Trim(),
             ClientKey = _clientKey.Text.Length > 0 ? _clientKey.Text : _loaded.ClientKey,
@@ -348,6 +382,9 @@ internal sealed class SettingsForm : Form
         try
         {
             string N(double value) => value.ToString(CultureInfo.InvariantCulture);
+            _store.Set(K.ConnectionMode, s.ConnectionMode);
+            _store.Set(K.RelayUrl, s.RelayUrl);
+            if (_relayKey.Text.Length > 0) _store.Set(K.RelayKey, _relayKey.Text.Trim());
             _store.Set(K.PbxUrl, s.PbxUrl);
             _store.Set(K.ClientId, s.ClientId);
             if (_clientKey.Text.Length > 0) _store.Set(K.ClientKey, _clientKey.Text);
@@ -397,6 +434,17 @@ internal sealed class SettingsForm : Form
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            if (s.ConnectionMode == "relay")
+            {
+                var relay = new RelayClient(_relayHttp, s.RelayBaseUri!, s.RelayKey, s.ExtensionNumber);
+                var snapshot = await relay.GetSnapshotAsync(timeout.Token);
+                _connectionResult.ForeColor = Color.DarkGreen;
+                _connectionResult.Text =
+                    $"Connected through the relay. Extension {s.ExtensionNumber} ({snapshot.DisplayName}), " +
+                    $"status \"{snapshot.ProfileName}\", calls: {snapshot.Activity}.";
+                return;
+            }
+
             var tokens = new TokenProvider(_pbxHttp, s.PbxBaseUri!, s.ClientId, s.ClientKey, _log);
             var client = new ThreeCxClient(_pbxHttp, tokens, s, _log);
             var presence = await client.GetPresenceAsync(timeout.Token);
@@ -413,7 +461,7 @@ internal sealed class SettingsForm : Form
         {
             _connectionResult.ForeColor = Color.Firebrick;
             _connectionResult.Text = ex is TaskCanceledException or OperationCanceledException
-                ? "The PBX did not answer in time. Check the PBX URL and network."
+                ? "No answer in time. Check the address and network."
                 : ex.Message;
         }
         finally

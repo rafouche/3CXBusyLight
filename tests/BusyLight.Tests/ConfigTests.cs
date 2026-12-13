@@ -29,6 +29,7 @@ public sealed class ConfigTests : IDisposable
 
         var settings = AppSettings.Load(store);
         Assert.False(settings.IsConfigured);
+        Assert.Equal("relay", settings.ConnectionMode);
         Assert.Equal(1.5, settings.PollIntervalSec);
         Assert.Equal("luxafor_usb", settings.DriverType);
         Assert.All(SettingDefinitions.All, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));

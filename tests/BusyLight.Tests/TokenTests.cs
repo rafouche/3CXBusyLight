@@ -17,7 +17,7 @@ public class TokenTests
     {
         var pbx = new FakePbx();
         var (client, _) = pbx.CreateClient();
-        await client.GetProfileNameAsync(CancellationToken.None);
+        await client.GetPresenceAsync(CancellationToken.None);
 
         Assert.Equal("POST /connect/token", pbx.Requests[0]);
         Assert.Contains("client_id=busylight105", pbx.LastTokenForm);
@@ -67,7 +67,7 @@ public class TokenTests
     {
         var pbx = new FakePbx { TokenStatus = HttpStatusCode.BadRequest, TokenJson = """{"error":"invalid_client"}""" };
         var (client, _) = pbx.CreateClient();
-        var ex = await Assert.ThrowsAsync<PbxApiException>(() => client.GetProfileNameAsync(CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<PbxApiException>(() => client.GetPresenceAsync(CancellationToken.None));
         Assert.Contains("Client ID and API key", ex.Message);
     }
 

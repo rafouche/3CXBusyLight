@@ -6,7 +6,7 @@ using BusyLight.Core.Logging;
 namespace BusyLight.Core.Pbx;
 
 /// <summary>
-/// Read-only 3CX v20 client for one extension.
+/// Direct mode: read-only 3CX v20 client for one extension (no relay in between).
 /// Presence: XAPI /xapi/v1/Users. Calls: Call Control API /callcontrol/{dn}/participants,
 /// falling back to XAPI /xapi/v1/ActiveCalls when Call Control is not granted (call_source = auto).
 /// This class only ever sends GET requests (plus the token POST).
@@ -19,7 +19,10 @@ public sealed class ThreeCxClient : IPbxMonitor
     private readonly string _extension;
     private readonly string _callSource;
     private readonly ILog _log;
+    private readonly TimeSpan _presenceInterval;
     private bool _callControlUnavailable;
+    private UserPresence? _presence;
+    private DateTime _presenceAt = DateTime.MinValue;
 
     public ThreeCxClient(HttpClient http, TokenProvider tokens, AppSettings settings, ILog log)
     {
@@ -28,7 +31,22 @@ public sealed class ThreeCxClient : IPbxMonitor
         _baseUri = settings.PbxBaseUri ?? throw new ArgumentException("PBX URL is not valid.", nameof(settings));
         _extension = settings.ExtensionNumber;
         _callSource = settings.CallSource;
+        _presenceInterval = TimeSpan.FromSeconds(settings.PresencePollIntervalSec);
         _log = log;
+    }
+
+    public bool IsPush => false;
+
+    /// <summary>Call state on every call; the status profile only every presence_poll_interval_sec.</summary>
+    public async Task<PbxSnapshot> GetSnapshotAsync(CancellationToken ct)
+    {
+        if (_presence == null || DateTime.UtcNow - _presenceAt >= _presenceInterval)
+        {
+            _presence = await GetPresenceAsync(ct).ConfigureAwait(false);
+            _presenceAt = DateTime.UtcNow;
+        }
+        var activity = await GetCallActivityAsync(ct).ConfigureAwait(false);
+        return new PbxSnapshot(activity, _presence.ProfileName, _presence.DisplayName);
     }
 
     /// <summary>Name of the extension's owner, filled in by the first successful presence call.</summary>
@@ -43,6 +61,7 @@ public sealed class ThreeCxClient : IPbxMonitor
     {
         _tokens.Invalidate();
         _callControlUnavailable = false;
+        _presence = null;
     }
 
     public async Task<UserPresence> GetPresenceAsync(CancellationToken ct)
@@ -56,9 +75,6 @@ public sealed class ThreeCxClient : IPbxMonitor
         ExtensionDisplayName = presence.DisplayName;
         return presence;
     }
-
-    public async Task<string?> GetProfileNameAsync(CancellationToken ct) =>
-        (await GetPresenceAsync(ct).ConfigureAwait(false)).ProfileName;
 
     public async Task<CallActivity> GetCallActivityAsync(CancellationToken ct)
     {

@@ -9,6 +9,9 @@ public sealed record SettingDefinition(string Key, string Default, string Descri
 /// </summary>
 public static class SettingDefinitions
 {
+    public const string ConnectionMode = "connection_mode";
+    public const string RelayUrl = "relay_url";
+    public const string RelayKey = "relay_key";
     public const string PbxUrl = "pbx_url";
     public const string ClientId = "client_id";
     public const string ClientKey = "client_secret";
@@ -37,22 +40,28 @@ public static class SettingDefinitions
 
     public static readonly IReadOnlyList<SettingDefinition> All = new[]
     {
-        new SettingDefinition(PbxUrl, "",
-            "Base URL of the 3CX v20 PBX, for example https://mycompany.3cx.us (include :5001 only if the PBX uses a custom HTTPS port)."),
-        new SettingDefinition(ClientId, "",
-            "Client ID of the API integration created in the 3CX Admin Console under Integrations > API."),
-        new SettingDefinition(ClientKey, "",
-            "API key shown once when the API integration is created. Stored encrypted for the current Windows user (DPAPI).", IsSensitive: true),
+        new SettingDefinition(ConnectionMode, "relay",
+            "relay = ask the central busylight relay (recommended; no PBX credentials on this PC). direct = this PC talks to the 3CX PBX itself."),
+        new SettingDefinition(RelayUrl, "",
+            "relay mode: address of the busylight relay, for example https://busylight-relay.example.workers.dev"),
+        new SettingDefinition(RelayKey, "",
+            "relay mode: the relay key for this client site. Stored encrypted for the current Windows user (DPAPI).", IsSensitive: true),
         new SettingDefinition(ExtensionNumber, "",
             "The 3CX extension number to watch, for example 105."),
+        new SettingDefinition(PbxUrl, "",
+            "direct mode: base URL of the 3CX v20 PBX, for example https://mycompany.3cx.us (include :5001 only if the PBX uses a custom HTTPS port)."),
+        new SettingDefinition(ClientId, "",
+            "direct mode: Client ID of the API integration created in the 3CX Admin Console under Integrations > API."),
+        new SettingDefinition(ClientKey, "",
+            "direct mode: API key shown once when the API integration is created. Stored encrypted for the current Windows user (DPAPI).", IsSensitive: true),
         new SettingDefinition(PollIntervalSec, "1.5",
-            "Seconds between call-state polls. 1 to 2 is recommended. Minimum 0.5."),
+            "direct mode: seconds between call-state polls. 1 to 2 is recommended. Minimum 0.5. (The relay pushes changes, so this is not used in relay mode.)"),
         new SettingDefinition(PresencePollIntervalSec, "5",
-            "Seconds between status-profile (Available/Away/DND) polls. Presence changes slowly, so this is polled less often than calls."),
+            "direct mode: seconds between status-profile (Available/Away/DND) polls."),
         new SettingDefinition(CallSource, "auto",
-            "Where call state comes from: auto (Call Control API, falling back to XAPI ActiveCalls), callcontrol, or xapi."),
+            "direct mode: where call state comes from: auto (Call Control API, falling back to XAPI ActiveCalls), callcontrol, or xapi."),
         new SettingDefinition(UseWebSocket, "true",
-            "true = also listen on the Call Control WebSocket so changes show instantly; polling continues as a safety net. false = polling only."),
+            "direct mode: true = also listen on the Call Control WebSocket so changes show instantly; polling continues as a safety net."),
         new SettingDefinition(AvailableProfiles, "Available",
             "Comma-separated 3CX status profile names that count as Available. Any other profile (Away, Out of office, Custom 1, Custom 2) shows the Away/DND color."),
         new SettingDefinition(DeviceModel, "luxafor_flag",

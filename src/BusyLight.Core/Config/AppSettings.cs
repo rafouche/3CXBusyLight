@@ -6,6 +6,10 @@ namespace BusyLight.Core.Config;
 /// <summary>Typed, validated snapshot of the settings table.</summary>
 public sealed class AppSettings
 {
+    /// <summary>relay or direct.</summary>
+    public string ConnectionMode { get; set; } = "relay";
+    public string RelayUrl { get; set; } = "";
+    public string RelayKey { get; set; } = "";
     public string PbxUrl { get; set; } = "";
     public string ClientId { get; set; } = "";
     public string ClientKey { get; set; } = "";
@@ -47,10 +51,30 @@ public sealed class AppSettings
         }
     }
 
+    /// <summary>
+    /// relay_url normalised to scheme://host[:port]. Must be https so the relay key is never sent in
+    /// clear text; plain http is accepted only for a relay on this same PC (development).
+    /// </summary>
+    public Uri? RelayBaseUri
+    {
+        get
+        {
+            var text = RelayUrl.Trim();
+            if (text.Length == 0) return null;
+            if (!text.Contains("://", StringComparison.Ordinal)) text = "https://" + text;
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri)) return null;
+            if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) return null;
+            return new Uri(uri.GetLeftPart(UriPartial.Authority));
+        }
+    }
+
     public static AppSettings Load(ConfigStore store)
     {
         var s = new AppSettings
         {
+            ConnectionMode = store.Get(SettingDefinitions.ConnectionMode).Trim().ToLowerInvariant(),
+            RelayUrl = store.Get(SettingDefinitions.RelayUrl).Trim(),
+            RelayKey = store.Get(SettingDefinitions.RelayKey).Trim(),
             PbxUrl = store.Get(SettingDefinitions.PbxUrl).Trim(),
             ClientId = store.Get(SettingDefinitions.ClientId).Trim(),
             ClientKey = store.Get(SettingDefinitions.ClientKey),
@@ -89,13 +113,26 @@ public sealed class AppSettings
     public IReadOnlyList<string> Validate()
     {
         var problems = new List<string>();
-        if (PbxBaseUri == null) problems.Add("PBX URL is missing or not a valid http(s) address.");
-        if (ClientId.Length == 0) problems.Add("Client ID is missing.");
-        if (ClientKey.Length == 0) problems.Add("API key (client secret) is missing.");
         if (ExtensionNumber.Length == 0 || !ExtensionNumber.All(char.IsAsciiDigit))
             problems.Add("Extension number is missing or not numeric.");
-        if (CallSource is not ("auto" or "callcontrol" or "xapi"))
-            problems.Add("call_source must be auto, callcontrol or xapi.");
+
+        if (ConnectionMode == "relay")
+        {
+            if (RelayBaseUri == null) problems.Add("Relay URL is missing or not a valid https address.");
+            if (RelayKey.Length == 0) problems.Add("Relay key is missing.");
+        }
+        else if (ConnectionMode == "direct")
+        {
+            if (PbxBaseUri == null) problems.Add("PBX URL is missing or not a valid http(s) address.");
+            if (ClientId.Length == 0) problems.Add("Client ID is missing.");
+            if (ClientKey.Length == 0) problems.Add("API key (client secret) is missing.");
+            if (CallSource is not ("auto" or "callcontrol" or "xapi"))
+                problems.Add("call_source must be auto, callcontrol or xapi.");
+        }
+        else
+        {
+            problems.Add("connection_mode must be relay or direct.");
+        }
         return problems;
     }
 

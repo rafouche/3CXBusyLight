@@ -1,9 +1,25 @@
 # 3CX Busy Light
 
-A small Windows tray app that watches one 3CX v20 extension **on the PBX itself** and drives a desk
-busy light in real time. Because the state comes from the phone system, the light is correct no matter
-where the call is taken: desk phone, web client, or the 3CX iOS/Android app. No softphone, headset, or
-vendor light software is needed on the PC.
+A desk busy light driven by the 3CX v20 phone system itself. Because the state comes from the PBX, the
+light is correct no matter where the call is taken: desk phone, web client, or the 3CX iOS/Android app.
+No softphone, headset, or vendor light software is needed on the PC.
+
+Two parts:
+
+- **`relay/`** - the busylight relay, a Cloudflare Worker. It is the only thing that talks to 3CX and
+  the only place the 3CX API key exists. One deployment serves every client PBX.
+  See [relay/README.md](relay/README.md).
+- **`src/`** - `3CXBusyLight.exe`, a Windows tray app on each desk. It asks the relay for its extension's
+  state and drives the light. It holds no phone-system credentials.
+
+```
+Desk PC: 3CXBusyLight.exe  --(HTTPS, relay key)-->  busylight-relay (Cloudflare)  --(3CX API)-->  3CX v20 PBX
+        |
+        +--> USB or network busy light
+```
+
+The app can also talk to 3CX directly with no relay ("direct" mode, section 3b), which is fine for a
+single desk or a trial. Relay mode is the standard.
 
 | Extension state | Light |
 |---|---|
@@ -53,16 +69,24 @@ Device Manager and it is a one-line addition in `UsbDrivers.cs`.
 1. **3CX licence:** the 3CX API requires **V20 with an 8SC or larger Enterprise / AI Edition licence**
    (3CX renamed Enterprise to "AI Edition" in 2026). Lower editions do not have Integrations > API.
    Check the licence before promising this to a client.
-2. **System Owner login** to the 3CX Admin Console, to create the API client (section 3).
-3. **Network:** the PC must reach the PBX on HTTPS (443, or 5001 on older self-hosted installs).
+2. **System Owner login** to the 3CX Admin Console, to create the API client.
+3. **Network:** desk PCs need outbound HTTPS to the relay (relay mode) or to the PBX (direct mode).
 4. **A light** from section 1.
 5. Windows 10/11 x64. No .NET install needed (the exe is self-contained).
 
-Do the 3CX API client first; you cannot finish app setup without the Client ID and API key.
+Order: (1) 3CX API client, (2) relay tenant + secrets, (3) verify the relay, (4) install desks.
 
 ---
 
-## 3. Create the API client in 3CX (Admin Console)
+## 3. Connect to 3CX
+
+### 3a. Relay mode (standard)
+
+Follow [relay/README.md](relay/README.md), "Deploy / add a client". You end up with a **relay URL** and
+a **relay key** for the client site. Every desk at that site uses the same two values plus its own
+extension number. Nothing else in this section applies.
+
+### 3b. Direct mode (single desk or trial, no relay)
 
 Create **one API client per desk/PC**. 3CX keeps only one valid token per client ID, so two PCs sharing
 a client would keep invalidating each other's token.
@@ -103,9 +127,9 @@ winget install Microsoft.DotNet.SDK.8
 ### Option A: by hand
 
 1. Copy `3CXBusyLight.exe` to the PC and run it **as the user** (not as admin).
-2. The Settings window opens on first run. Fill in the **3CX Phone System** tab and click
-   **Test Connection**. Expected: green text with the extension's name, status, and
-   "Call state via Call Control API (fast)".
+2. The Settings window opens on first run. On the **Connection** tab enter the extension number,
+   relay URL and relay key (or choose "Direct to the 3CX PBX" and fill in the PBX details), then click
+   **Test Connection**. Expected: green text with the extension's name and status.
 3. On the **Busy Light** tab choose the make/model and click **Test Light**. Expected: blue blink,
    red, amber, green, then off.
 4. Click **Save**. "Start with Windows" is ticked by default.
@@ -116,13 +140,14 @@ Run `Install-3CXBusyLight.ps1` **as the logged-on user** (NinjaOne: *Run As = Cu
 It must not run as SYSTEM: the API key is encrypted for the user's Windows account.
 
 ```powershell
-.\Install-3CXBusyLight.ps1 -PbxUrl https://mycompany.3cx.us -ClientId busylight105 `
-    -ApiKey '<key from password manager>' -Extension 105 -DeviceModel luxafor_flag
+.\Install-3CXBusyLight.ps1 -RelayUrl https://busylight-relay.<account>.workers.dev `
+    -RelayKey '<key from password manager>' -Extension 105 -DeviceModel luxafor_flag
 ```
 
-Each value resolves as: CLI parameter, then NinjaOne script variable (`busylightPbxUrl`,
-`busylightClientId`, `busylightApiKey`, `busylightExtension`, `busylightDeviceModel`,
-`busylightWebhookHost`, `busylightSourcePath`), then default. Blank values are left unchanged, so
+Each value resolves as: CLI parameter, then NinjaOne script variable (`busylightRelayUrl`,
+`busylightRelayKey`, `busylightExtension`, `busylightDeviceModel`, `busylightWebhookHost`,
+`busylightSourcePath`; for direct mode `busylightConnectionMode`, `busylightPbxUrl`,
+`busylightClientId`, `busylightApiKey`), then default. Blank values are left unchanged, so
 re-running with only `-SourcePath` upgrades the exe and keeps the configuration.
 
 Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings rejected, `4` copy failed,
@@ -133,8 +158,7 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 - Tray icon is green (or the configured Available color); hover shows `105 (Available)`.
 - Call the extension from a mobile: light blinks blue, then red when answered **on the 3CX mobile app**.
 - Set the user to Do Not Disturb in the 3CX app: amber within about 5 seconds.
-- `%LOCALAPPDATA%\3CXBusyLight\logs\busylight.log` shows `State: Available -> Ringing` lines and
-  "Call Control WebSocket connected".
+- `%LOCALAPPDATA%\3CXBusyLight\logs\busylight.log` shows `State: Available -> Ringing` lines.
 
 ### Rollback / uninstall
 
@@ -143,7 +167,8 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 .\Install-3CXBusyLight.ps1 -Uninstall -RemoveData  # also deletes settings and logs
 ```
 
-Then delete the API client in 3CX (**Integrations > API**) so the key stops working.
+Direct mode only: also delete that desk's API client in 3CX (**Integrations > API**) so the key stops
+working. In relay mode nothing changes on the PBX when a desk is removed.
 
 ---
 
@@ -155,7 +180,7 @@ Then delete the API client in 3CX (**Integrations > API**) so the key stops work
 | Test Light (Cycle Colors) | Shows each state for 2 seconds, then returns to live state. |
 | Settings... | Opens the configuration window (replaces "Open config.yaml": settings live in SQLite, not a text file). Monitoring pauses while it is open. Double-clicking the icon does the same. |
 | Open Log Folder | Opens `%LOCALAPPDATA%\3CXBusyLight\logs`. |
-| Reconnect Now | Drops the token, retries Call Control, re-polls immediately. |
+| Reconnect Now | Starts the connection over and re-reads the state immediately. |
 | Start with Windows | Toggles the per-user autostart entry. |
 | Quit | Switches the light off and exits. |
 
@@ -171,14 +196,17 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 
 | Key | Default | Meaning |
 |---|---|---|
-| `pbx_url` | | `https://mycompany.3cx.us` |
-| `client_id` | | API client ID from section 3 |
-| `client_secret` | | API key. Stored encrypted with Windows DPAPI for the current user; a copied database cannot be decrypted on another PC or account. |
+| `connection_mode` | `relay` | `relay` or `direct` |
+| `relay_url` | | Relay mode: `https://busylight-relay.<account>.workers.dev`. Must be https. |
+| `relay_key` | | Relay mode: the site's relay key. Stored encrypted with Windows DPAPI for the current user; a copied database cannot be decrypted on another PC or account. |
 | `extension_number` | | Extension to watch |
-| `poll_interval_sec` | `1.5` | Call-state poll. With the WebSocket connected this relaxes to 5 s automatically. |
-| `presence_poll_interval_sec` | `5` | Status-profile poll |
-| `call_source` | `auto` | `auto` (Call Control, fall back to ActiveCalls), `callcontrol`, or `xapi` |
-| `use_websocket` | `true` | Listen for Call Control events for instant updates |
+| `pbx_url` | | Direct mode: `https://mycompany.3cx.us` |
+| `client_id` | | Direct mode: API client ID from section 3b |
+| `client_secret` | | Direct mode: API key. Encrypted like `relay_key`. |
+| `poll_interval_sec` | `1.5` | Direct mode: call-state poll. With the WebSocket connected this relaxes to 5 s automatically. |
+| `presence_poll_interval_sec` | `5` | Direct mode: status-profile poll |
+| `call_source` | `auto` | Direct mode: `auto` (Call Control, fall back to ActiveCalls), `callcontrol`, or `xapi` |
+| `use_websocket` | `true` | Direct mode: listen for Call Control events for instant updates |
 | `available_profiles` | `Available` | Profile names that count as available. Everything else is amber. 3CX names: `Available`, `Away`, `Out of office` (shown as Do Not Disturb), `Custom 1`, `Custom 2`. |
 | `device_model` / `driver_type` | `luxafor_flag` / `luxafor_usb` | Chosen light and its driver (`luxafor_usb`, `kuando_usb`, `blynclight_usb`, `blink1_usb`, `http_webhook`, `none`) |
 | `brightness_percent` | `100` | 1-100 |
@@ -224,26 +252,31 @@ Shelly notes: a Shelly Plus RGBW PM must be in the **rgb** profile for `RGB.Set`
 
 ## 7. How it works
 
+Relay mode (standard):
+
 ```
-3CX v20 PBX                          3CXBusyLight.exe (tray, per user)                 Light
------------                          ---------------------------------                 -----
-POST /connect/token        <-------  TokenProvider (renews before expiry, on 401)
-GET  /xapi/v1/Users        <-------  ThreeCxClient  -- status profile  --+
-GET  /callcontrol/{ext}/participants <--          -- call legs      --+--> StateMapper --> BusyLightEngine --> BusyLightDriver
-     (fallback /xapi/v1/ActiveCalls)                                   |                                      |- LuxaforDriver (USB HID)
-WSS  /callcontrol/ws       ------->  CallControlSocket ("poll now")  --+                                      |- KuandoDriver / BlynclightDriver / Blink1Driver
-                                                                                                              `- HttpWebhookDriver (Shelly, WLED, ...)
+3CX v20 PBX                 busylight-relay (Cloudflare Worker)          3CXBusyLight.exe (tray, per user)              Light
+-----------                 -----------------------------------          ---------------------------------              -----
+POST /connect/token  <----  PbxHub, one per PBX:                         RelayClient: POST /rpc busylight.getState
+GET  /callcontrol    <----    one token, one shared poll,      <-------    (long poll: answered when the state changes)
+GET  /xapi/v1/Users  <----    answers every desk                         -> StateMapper -> BusyLightEngine -> BusyLightDriver --> USB / HTTP
 ```
+
+Direct mode replaces the relay with `ThreeCxClient` inside the app (token, `/xapi/v1/Users`,
+`/callcontrol/{ext}/participants` or `/xapi/v1/ActiveCalls`, plus the Call Control WebSocket as a
+"poll now" signal).
 
 Resilience, by design:
 
-- **Polling is the source of truth; the WebSocket only says "poll now".** A dropped or missed event can
-  never leave the light stuck.
-- **Network drop:** retries with backoff (up to 30 s). After 3 failed polls the light goes to the
-  "unreachable" color instead of showing stale state, and recovers on its own.
+- **State is always re-read, never assumed.** The relay polls the PBX every second and desks long-poll
+  the relay, so a missed event can never leave a light stuck.
+- **Network or relay drop:** retries with backoff (up to 30 s). After 3 failed attempts the light goes
+  to the "unreachable" color instead of showing stale state, and recovers on its own.
+- **PBX down:** the relay reports "unknown" rather than the last known state, and backs off its own
+  polling until the PBX returns.
 - **Sleep/wake:** light off on suspend; token and connections are rebuilt a few seconds after resume.
 - **USB unplug/replug:** the driver reopens the device and the current color is re-sent within 10 s.
-- **Token expiry / PBX restart:** token is renewed 90 s early, and immediately on any HTTP 401.
+- **Token expiry / PBX restart:** the token is renewed 90 s early, and immediately on any HTTP 401.
 - **Logs:** `%LOCALAPPDATA%\3CXBusyLight\logs\busylight.log`, rotated at 1 MB, 5 files kept. Each
   distinct problem is logged once, not on every poll.
 
@@ -251,9 +284,10 @@ Project layout:
 
 ```
 3CXBusyLight/
+  relay/                     Cloudflare Worker relay (TypeScript). See relay/README.md
   src/BusyLight.Core/        Portable logic (no UI): unit-tested
     Config/                  SQLite store, setting definitions, typed settings
-    Pbx/                     Token provider, 3CX client, state mapping, WebSocket listener
+    Pbx/                     Relay client; direct-mode 3CX client, token provider, WebSocket listener; state mapping
     Drivers/                 BusyLightDriver base, USB drivers, HTTP webhook driver, model catalog
     Engine/                  Monitoring loop
     Logging/                 Rotating file log
@@ -266,9 +300,10 @@ Project layout:
 Adding a new USB light: subclass `HidBusyLightDriver` in `UsbDrivers.cs` (USB IDs + `BuildReport`), add a
 `case` in `DriverCatalog.Create`, and add a row to `DriverCatalog.Models`.
 
-Tests: `dotnet test` (50 tests). They cover Available, Ringing, active mobile-app call, DND/Away,
-the ActiveCalls fallback, token refresh, each USB packet format, USB unplug recovery, the webhook
-presets, and an end-to-end engine run including a network outage.
+Tests: `dotnet test` (63 tests) for the app and `npm test` in `relay/` (18 tests). Both sides cover
+Available, Ringing, active mobile-app call and DND/Away with mocked 3CX responses, plus the ActiveCalls
+fallback, token refresh, long polling, PBX outage, each USB packet format, USB unplug recovery and the
+webhook presets.
 
 ---
 
@@ -276,13 +311,17 @@ presets, and an end-to-end engine run including a network outage.
 
 | Symptom | Check |
 |---|---|
-| "3CX rejected the API credentials" | Client ID / API key typo, or the API client was deleted. Create a new client (section 3). |
+| "The relay rejected the relay key" | Wrong key on the desk, or the tenant's `RELAY_KEY_*` secret was changed. |
+| "Cannot reach the relay" / "did not answer like a busylight relay" | Relay URL typo, or a web filter is blocking it. Open `<relay url>/health` in a browser on that PC. |
+| "The relay cannot reach the phone system right now" | The problem is between the relay and 3CX, not on this PC. Run the verify step in relay/README.md. |
+| "3CX rejected the API credentials" | Direct mode: Client ID / API key typo, or the API client was deleted. |
 | "Extension N was not returned by the PBX" | Wrong number, or the API client's role/department cannot see that user. Raise the role one step. |
-| Test Connection says "XAPI ActiveCalls polling" | Call Control is not ticked, or the extension is not in "additional extensions to monitor". Fix in 3CX, then Reconnect Now. |
-| Log shows repeated "token acquired" every few seconds | Two PCs are sharing one Client ID. Create one API client per PC. |
+| Light never goes red/blue but status changes work | The extension is not in the API client's "additional extensions to monitor" in 3CX. |
+| Direct mode: Test Connection says "XAPI ActiveCalls polling" | Call Control is not ticked, or the extension is not monitored. Fix in 3CX, then Reconnect Now. |
+| Direct mode: log shows "token acquired" every few seconds | Two PCs are sharing one Client ID. Use the relay, or one API client per PC. |
 | "... not found on USB" | Cable/port; wrong model selected; or a new hardware revision with a different USB ID (send VID/PID from Device Manager). |
 | Kuando light turns itself off after ~30 s | The app is not running or is paused in Settings; the Kuando needs a keep-alive from the PC. |
-| Light is right but slow (2-5 s) | WebSocket not connected (see log). Polling still works; check that a proxy/firewall allows WebSockets to the PBX. |
+| Direct mode: light is right but slow (2-5 s) | WebSocket not connected (see log). Polling still works; check that a proxy/firewall allows WebSockets to the PBX. |
 | Light stays amber | The user's status is not `Available`. Add other profile names to `available_profiles` if they should count as available. |
 
 Set `log_level` to `debug` on the Advanced tab for more detail.
@@ -291,9 +330,21 @@ Set `log_level` to `debug` on the Advanced tab for more detail.
 
 ## 9. Security notes
 
-- The API key is encrypted at rest (DPAPI, current user) and never written to the log.
-- The app is read-only against the PBX, but the **API client itself** is not limited to read-only by
-  3CX: its power comes from the role you assign. Always use the lowest role that works, one client per
-  desk, and delete the client when a PC is retired.
-- Passing `-ApiKey` on a command line exposes it briefly to local process listings; in NinjaOne use a
+- **Relay mode keeps PBX credentials off desktops.** The 3CX API key exists only as a Worker secret. A
+  desk holds a relay key that can read call state and status profile for that site and nothing else;
+  it cannot place calls, read caller numbers, or change anything.
+- Relay keys and (in direct mode) API keys are encrypted at rest on the desk (DPAPI, current user) and
+  are never written to the log. The app refuses a non-https relay URL.
+- 3CX has no read-only API scope: an API client's power comes from the role you assign. Use the lowest
+  role that works, and one dedicated API client for the relay.
+- Passing `-RelayKey` on a command line exposes it briefly to local process listings; in NinjaOne use a
   secure script variable.
+
+## 10. Why not SIP instead of the API?
+
+A SIP client could register and subscribe to the extension's BLF (dialog events), which needs no API
+licence. It was not chosen because: it needs the extension's SIP password on the desk (a credential
+that can place calls, so a toll-fraud risk if leaked); registering as the user adds another ringing
+device to their extension; BLF carries call state only, so the Do Not Disturb / Away status would be
+lost; and remote SIP to a hosted 3CX needs an SBC or tunnel. It remains an option for a client whose
+3CX licence has no API access.

@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "busylight-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+
+  // One Durable Object instance per tenant (PBX). It is the single holder of that PBX's API token
+  // and the single poller, no matter how many desks are connected.
+  "durable_objects": {
+    "bindings": [{ "name": "PBX_HUB", "class_name": "PbxHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PbxHub"] }],
+
+  "observability": { "enabled": true },
+
+  "vars": {
+    // One entry per client PBX. The key (for example "example") is the tenant ID.
+    //   pbxUrl      Base URL of the 3CX v20 PBX.
+    //   clientId    Client ID of the API integration created in 3CX (Integrations > API).
+    //   extensions  "*" to allow any extension, or a list such as ["105", "106"].
+    //
+    // Each tenant also needs two secrets (never put them in this file). TENANT = the tenant ID in
+    // upper case with anything that is not a letter or digit replaced by "_":
+    //   wrangler secret put PBX_SECRET_<TENANT>   the 3CX API key for clientId
+    //   wrangler secret put RELAY_KEY_<TENANT>    the key desk clients present to this relay
+    "TENANTS": {
+      "example": {
+        "pbxUrl": "https://example.3cx.us",
+        "clientId": "busylightrelay",
+        "extensions": "*"
+      }
+    }
+  }
+}

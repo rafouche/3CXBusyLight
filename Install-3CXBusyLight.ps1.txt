@@ -5,7 +5,7 @@
 .DESCRIPTION
     Per-user install, no admin rights needed:
       - copies 3CXBusyLight.exe to %LOCALAPPDATA%\Programs\3CXBusyLight
-      - optionally writes settings (PBX URL, API client, extension, light model)
+      - optionally writes settings (relay URL and key, extension, light model)
       - adds a "start with Windows" entry under HKCU
       - starts the tray app
 
@@ -20,18 +20,29 @@
 .PARAMETER SourcePath
     Full path to 3CXBusyLight.exe. Default: next to this script. Env: busylightSourcePath
 
-.PARAMETER PbxUrl
-    For example https://mycompany.3cx.us  Env: busylightPbxUrl
+.PARAMETER RelayUrl
+    Address of the busylight relay, for example https://busylight-relay.example.workers.dev
+    Env: busylightRelayUrl
 
-.PARAMETER ClientId
-    3CX API client ID. Env: busylightClientId
-
-.PARAMETER ApiKey
-    3CX API key (client secret). Env: busylightApiKey. Pass it from a secure NinjaOne
-    script variable; do not save it in this file.
+.PARAMETER RelayKey
+    Relay key for this client site (from the password manager). Env: busylightRelayKey.
+    Pass it from a secure NinjaOne script variable; do not save it in this file.
 
 .PARAMETER Extension
     Extension number to watch. Env: busylightExtension
+
+.PARAMETER ConnectionMode
+    relay (default for new installs) or direct. Only needed to switch an existing install, or
+    for direct mode. Env: busylightConnectionMode
+
+.PARAMETER PbxUrl
+    Direct mode only. For example https://mycompany.3cx.us  Env: busylightPbxUrl
+
+.PARAMETER ClientId
+    Direct mode only. 3CX API client ID. Env: busylightClientId
+
+.PARAMETER ApiKey
+    Direct mode only. 3CX API key (client secret). Env: busylightApiKey.
 
 .PARAMETER DeviceModel
     Light make/model: luxafor_flag, luxafor_other, kuando_omega, kuando_alpha,
@@ -51,7 +62,10 @@
     With -Uninstall: also delete settings and logs in %LOCALAPPDATA%\3CXBusyLight.
 
 .EXAMPLE
-    .\Install-3CXBusyLight.ps1 -PbxUrl https://mycompany.3cx.us -ClientId busylight105 -ApiKey '<key>' -Extension 105 -DeviceModel luxafor_flag
+    .\Install-3CXBusyLight.ps1 -RelayUrl https://busylight-relay.example.workers.dev -RelayKey '<key>' -Extension 105 -DeviceModel luxafor_flag
+
+.EXAMPLE
+    .\Install-3CXBusyLight.ps1 -ConnectionMode direct -PbxUrl https://mycompany.3cx.us -ClientId busylight105 -ApiKey '<key>' -Extension 105
 
 .EXAMPLE
     .\Install-3CXBusyLight.ps1 -Uninstall
@@ -68,10 +82,14 @@
 [CmdletBinding()]
 param(
     [string]$SourcePath,
+    [string]$RelayUrl,
+    [string]$RelayKey,
+    [string]$Extension,
+    [ValidateSet('', 'relay', 'direct')]
+    [string]$ConnectionMode,
     [string]$PbxUrl,
     [string]$ClientId,
     [string]$ApiKey,
-    [string]$Extension,
     [string]$DeviceModel,
     [string]$WebhookHost,
     [switch]$NoAutoStart,
@@ -98,6 +116,9 @@ function Resolve-Switch {
 
 $scriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SourcePath  = Resolve-Setting $SourcePath  'busylightSourcePath' (Join-Path $scriptDir '3CXBusyLight.exe')
+$RelayUrl    = Resolve-Setting $RelayUrl    'busylightRelayUrl'
+$RelayKey    = Resolve-Setting $RelayKey    'busylightRelayKey'
+$ConnectionMode = Resolve-Setting $ConnectionMode 'busylightConnectionMode'
 $PbxUrl      = Resolve-Setting $PbxUrl      'busylightPbxUrl'
 $ClientId    = Resolve-Setting $ClientId    'busylightClientId'
 $ApiKey      = Resolve-Setting $ApiKey      'busylightApiKey'
@@ -161,6 +182,9 @@ try {
 
     # Only values that were supplied are written; everything else keeps its current setting.
     $settings = [ordered]@{
+        connection_mode  = $ConnectionMode
+        relay_url        = $RelayUrl
+        relay_key        = $RelayKey
         pbx_url          = $PbxUrl
         client_id        = $ClientId
         client_secret    = $ApiKey

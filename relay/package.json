@@ -1,0 +1,19 @@
+{
+  "name": "busylight-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker that relays 3CX extension state to 3CX Busy Light desk clients",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  }
+}

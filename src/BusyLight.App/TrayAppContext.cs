@@ -23,6 +23,14 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _blinkTimer = new() { Interval = 500 };
     private readonly HttpClient _pbxHttp;
     private readonly HttpClient _lightHttp = new();
+    // Relay requests are long polls (the relay holds them until something changes), so no client-side
+    // timeout here; RelayClient applies its own per-request limit.
+    private readonly HttpClient _relayHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        ConnectTimeout = TimeSpan.FromSeconds(8),
+    })
+    { Timeout = Timeout.InfiniteTimeSpan };
 
     private AppSettings _settings = new();
     private BusyLightEngine? _engine;
@@ -109,13 +117,20 @@ internal sealed class TrayAppContext : ApplicationContext
             return;
         }
 
-        var baseUri = _settings.PbxBaseUri!;
-        var tokens = new TokenProvider(_pbxHttp, baseUri, _settings.ClientId, _settings.ClientKey, _log);
-        var client = new ThreeCxClient(_pbxHttp, tokens, _settings, _log);
+        IPbxMonitor client;
+        if (_settings.ConnectionMode == "relay")
+        {
+            client = new RelayClient(_relayHttp, _settings.RelayBaseUri!, _settings.RelayKey, _settings.ExtensionNumber);
+        }
+        else
+        {
+            var baseUri = _settings.PbxBaseUri!;
+            var tokens = new TokenProvider(_pbxHttp, baseUri, _settings.ClientId, _settings.ClientKey, _log);
+            client = new ThreeCxClient(_pbxHttp, tokens, _settings, _log);
+            if (_settings.UseWebSocket && _settings.CallSource != "xapi")
+                _socket = new CallControlSocket(baseUri, tokens, _settings.ExtensionNumber, _log);
+        }
         var driver = DriverCatalog.Create(_settings, _log, _lightHttp);
-
-        if (_settings.UseWebSocket && _settings.CallSource != "xapi")
-            _socket = new CallControlSocket(baseUri, tokens, _settings.ExtensionNumber, _log);
 
         var socket = _socket;
         _engine = new BusyLightEngine(_settings, client, driver, _log, () => socket?.IsConnected == true);
@@ -197,7 +212,7 @@ internal sealed class TrayAppContext : ApplicationContext
             // and the API client to themselves.
             StopMonitoring();
             ShowStatus(new EngineStatus(LightState.Unknown, null, "Paused while Settings is open.", null));
-            using var form = new SettingsForm(_store, _log, _pbxHttp, _lightHttp);
+            using var form = new SettingsForm(_store, _log, _pbxHttp, _relayHttp, _lightHttp);
             form.ShowDialog();
             _autoStartItem.Checked = AutoStart.IsEnabled;
         }
@@ -296,6 +311,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _currentIcon?.Dispose();
             _pbxHttp.Dispose();
             _lightHttp.Dispose();
+            _relayHttp.Dispose();
             _ui.Dispose();
         }
         base.Dispose(disposing);
