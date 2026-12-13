@@ -18,6 +18,12 @@ Desk PC: 3CXBusyLight.exe  --(HTTPS, relay key)-->  busylight-relay (Cloudflare)
         +--> USB or network busy light
 ```
 
+**Download:** the current build is [`release/3CXBusyLight.exe`](release/3CXBusyLight.exe) (open it on
+GitHub and click **Download raw file**). Run it; it installs itself (section 4, Option A). The SHA-256
+is in `release/3CXBusyLight.exe.sha256.txt`. The file is not code-signed, so SmartScreen may warn on
+first run: **More info > Run anyway**. `Build-3CXBusyLight.ps1` writes local builds to `dist\`; copy a
+tested build over `release\3CXBusyLight.exe` to publish it.
+
 The app has three ways to learn the extension's state (`connection_mode`):
 
 | Mode | Needs | Shows | Section |
