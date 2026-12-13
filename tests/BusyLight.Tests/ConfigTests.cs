@@ -32,7 +32,7 @@ public sealed class ConfigTests : IDisposable
         Assert.Equal("sip", settings.ConnectionMode);
         Assert.Equal("simple", settings.LightScheme);
         Assert.Equal(1.5, settings.PollIntervalSec);
-        Assert.Equal("luxafor_usb", settings.DriverType);
+        Assert.Equal("screen", settings.DriverType); // works with no hardware attached
         Assert.All(SettingDefinitions.All, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));
     }
 

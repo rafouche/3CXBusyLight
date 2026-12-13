@@ -53,6 +53,10 @@
     SIP mode only. Extension the SIP credentials belong to, when it is not the extension
     being watched. Blank = same extension. Env: busylightSipFromExtension
 
+.PARAMETER SipRegister
+    SIP mode only. auto (default: register only if the PBX refuses subscribe-only), never or always.
+    Env: busylightSipRegister
+
 .PARAMETER LightScheme
     simple (default: lit while on a call, otherwise off) or full (a color per state).
     Env: busylightLightScheme
@@ -67,7 +71,7 @@
     Direct mode only. 3CX API key (client secret). Env: busylightApiKey.
 
 .PARAMETER DeviceModel
-    Light make/model: luxafor_flag, luxafor_other, kuando_omega, kuando_alpha,
+    Light make/model: screen (default: on-screen demo light, no hardware), luxafor_flag, luxafor_other, kuando_omega, kuando_alpha,
     embrava_blynclight, blink1, shelly_rgb, wled, luxafor_webhook, custom_http, none.
     Env: busylightDeviceModel
 
@@ -118,6 +122,8 @@ param(
     [string]$SipAuthId,
     [string]$SipPassword,
     [string]$SipFromExtension,
+    [ValidateSet('', 'auto', 'never', 'always')]
+    [string]$SipRegister,
     [ValidateSet('', 'full', 'simple')]
     [string]$LightScheme,
     [string]$PbxUrl,
@@ -157,6 +163,7 @@ $SipTransport = Resolve-Setting $SipTransport 'busylightSipTransport'
 $SipAuthId   = Resolve-Setting $SipAuthId   'busylightSipAuthId'
 $SipPassword = Resolve-Setting $SipPassword 'busylightSipPassword'
 $SipFromExtension = Resolve-Setting $SipFromExtension 'busylightSipFromExtension'
+$SipRegister = Resolve-Setting $SipRegister 'busylightSipRegister'
 $LightScheme = Resolve-Setting $LightScheme 'busylightLightScheme'
 $PbxUrl      = Resolve-Setting $PbxUrl      'busylightPbxUrl'
 $ClientId    = Resolve-Setting $ClientId    'busylightClientId'
@@ -230,6 +237,7 @@ try {
         sip_auth_id      = $SipAuthId
         sip_password     = $SipPassword
         sip_from_extension = $SipFromExtension
+        sip_register     = $SipRegister
         light_scheme     = $LightScheme
         pbx_url          = $PbxUrl
         client_id        = $ClientId

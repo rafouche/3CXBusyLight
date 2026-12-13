@@ -48,6 +48,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _store = store;
         _log = log;
         _ = _ui.Handle; // force handle creation so BeginInvoke works from background threads
+        DriverCatalog.ScreenDriverFactory = driverLog => new ScreenLightDriver(driverLog, _ui);
 
         _pbxHttp = new HttpClient(new SocketsHttpHandler
         {

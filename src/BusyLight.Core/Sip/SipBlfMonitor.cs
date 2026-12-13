@@ -17,15 +17,19 @@ public sealed record SipOptions(
     string FromExtension,
     string AuthId,
     string Password,
-    int ExpiresSec = 300);
+    int ExpiresSec = 300,
+    /// <summary>auto = register only if the PBX refuses a subscribe-only client; never; always.</summary>
+    string RegisterMode = "auto");
 
 /// <summary>
 /// SIP mode: no API, no relay. Opens one TCP/TLS connection to the PBX and SUBSCRIBEs to the
 /// extension's dialog events (BLF), exactly like a desk phone's busy-lamp key. The PBX then pushes a
 /// NOTIFY whenever a call on that extension starts ringing, is answered, or ends, on any device.
 ///
-/// It deliberately never REGISTERs: the light must not become another phone that rings, and it can
-/// neither place nor receive calls. BLF carries call state only, so there is no DND/Away in this mode.
+/// By default it does not REGISTER: the light should not be another phone on the extension. If the PBX
+/// refuses a subscription from an unregistered client (RegisterMode auto), it reconnects, registers
+/// first, and declines any call the PBX offers it (480), so it still never rings or answers.
+/// BLF carries call state only, so there is no DND/Away in this mode.
 /// </summary>
 public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
 {
@@ -47,6 +51,10 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
     private string? _error;
     private long _version;
     private long _returnedVersion = -1;
+    private bool _registerFallback; // learned: this PBX wants a registration before it accepts SUBSCRIBE
+
+    /// <summary>True once the monitor has had to register to get its subscription accepted.</summary>
+    public bool Registered { get; private set; }
 
     public SipBlfMonitor(SipOptions options, ILog log)
     {
@@ -128,6 +136,8 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
         public SipRefusedException(string message, bool badCredentials = false) : base(message) => BadCredentials = badCredentials;
     }
 
+    private sealed class RetryWithRegistrationException : Exception { }
+
     private async Task RunAsync(CancellationToken ct)
     {
         var delay = TimeSpan.FromSeconds(2);
@@ -146,6 +156,11 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 break;
             }
             catch (OperationCanceledException)
+            {
+                Publish(null, "Reconnecting to the phone system...");
+                delay = TimeSpan.FromMilliseconds(300);
+            }
+            catch (RetryWithRegistrationException)
             {
                 Publish(null, "Reconnecting to the phone system...");
                 delay = TimeSpan.FromMilliseconds(300);
@@ -219,6 +234,11 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
         var reader = new SipStreamReader(stream);
 
         Subscription current = new();
+        var register = _options.RegisterMode == "always" || (_registerFallback && _options.RegisterMode != "never");
+        Subscription registration = new();
+        var registerUri = $"sip:{_options.Server}";
+        var subscribeSent = false;
+        var reregisterAt = DateTime.MaxValue;
         var resubscribeAt = DateTime.MaxValue;
         var assumeIdleAt = DateTime.MaxValue;
         var lastSent = DateTime.UtcNow;
@@ -250,6 +270,26 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             return SendAsync(SipMessage.Build($"SUBSCRIBE {targetUri} SIP/2.0", headers));
         }
 
+        Task SendRegisterAsync(string? authorizationName = null, string? authorizationValue = null)
+        {
+            var identity = $"<sip:{_options.FromExtension}@{_options.Server}>";
+            var headers = new List<KeyValuePair<string, string>>
+            {
+                new("Via", $"SIP/2.0/{transport} {viaHost};branch=z9hG4bK{Guid.NewGuid():N};rport"),
+                new("Max-Forwards", "70"),
+                new("From", $"{identity};tag={registration.FromTag}"),
+                new("To", identity),
+                new("Call-ID", registration.CallId),
+                new("CSeq", $"{++registration.CSeq} REGISTER"),
+                new("Contact", $"<sip:{_options.FromExtension}@{contactHost}:{contactPort};transport={transport.ToLowerInvariant()}>"),
+                new("Expires", _options.ExpiresSec.ToString()),
+                new("Allow", "NOTIFY, OPTIONS"),
+                new("User-Agent", UserAgent),
+            };
+            if (authorizationName != null) headers.Add(new(authorizationName, authorizationValue!));
+            return SendAsync(SipMessage.Build($"REGISTER {registerUri} SIP/2.0", headers));
+        }
+
         Task ReplyAsync(SipMessage request, int code, string reason)
         {
             var headers = new List<KeyValuePair<string, string>>();
@@ -262,7 +302,15 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             return SendAsync(SipMessage.Build($"SIP/2.0 {code} {reason}", headers));
         }
 
-        await SendSubscribeAsync(current).ConfigureAwait(false);
+        if (register)
+        {
+            await SendRegisterAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            subscribeSent = true;
+            await SendSubscribeAsync(current).ConfigureAwait(false);
+        }
         var pendingRead = reader.ReadAsync(ct);
         try
         {
@@ -285,7 +333,13 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
 
             if (finished != pendingRead)
             {
-                if (now >= resubscribeAt)
+                if (now >= reregisterAt)
+                {
+                    reregisterAt = DateTime.MaxValue;
+                    registration.SentCredentials = false;
+                    await SendRegisterAsync().ConfigureAwait(false);
+                }
+                else if (now >= resubscribeAt)
                 {
                     // Renew by starting a fresh subscription on the same connection. The PBX answers with
                     // a full-state NOTIFY, which also re-syncs us; the old one is ended when it next speaks.
@@ -336,6 +390,16 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 {
                     await ReplyAsync(message, 200, "OK").ConfigureAwait(false);
                 }
+                else if (message.Method == "INVITE")
+                {
+                    // Only possible when registered: the PBX offers us the call like any other phone.
+                    // Decline it; the user's real devices keep ringing.
+                    await ReplyAsync(message, 480, "Temporarily Unavailable").ConfigureAwait(false);
+                }
+                else if (message.Method is "CANCEL" or "BYE")
+                {
+                    await ReplyAsync(message, 200, "OK").ConfigureAwait(false);
+                }
                 else if (message.Method != "ACK")
                 {
                     await ReplyAsync(message, 405, "Method Not Allowed").ConfigureAwait(false);
@@ -343,20 +407,54 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 continue;
             }
 
-            if (callId != current.CallId || !(message.Header("CSeq") ?? "").EndsWith("SUBSCRIBE", StringComparison.OrdinalIgnoreCase))
-                continue;
             var status = message.StatusCode;
             if (status < 200) continue;
+            var cseq = message.Header("CSeq") ?? "";
+
+            if (callId == registration.CallId && cseq.EndsWith("REGISTER", StringComparison.OrdinalIgnoreCase))
+            {
+                if (status is 401 or 407)
+                {
+                    if (registration.SentCredentials)
+                        throw new SipRefusedException("The phone system rejected the SIP authentication ID or password.", badCredentials: true);
+                    LearnPublicAddress(message);
+                    var challenge = message.Header(status == 401 ? "WWW-Authenticate" : "Proxy-Authenticate")
+                        ?? throw new SipRefusedException($"The phone system asked for a login without a challenge (SIP {status}).");
+                    var value = SipDigest.BuildAuthorization(SipDigest.ParseChallenge(challenge), "REGISTER", registerUri,
+                        _options.AuthId, _options.Password, Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant());
+                    registration.SentCredentials = true;
+                    await SendRegisterAsync(status == 401 ? "Authorization" : "Proxy-Authorization", value).ConfigureAwait(false);
+                }
+                else if (status is >= 200 and < 300)
+                {
+                    var granted = int.TryParse(message.Header("Expires"), out var e) && e > 0 ? e
+                        : int.TryParse(SipMessage.Parameter(message.Header("Contact"), "expires"), out var c) && c > 0 ? c
+                        : _options.ExpiresSec;
+                    reregisterAt = now.AddSeconds(Math.Max(20, granted * 0.8));
+                    if (!Registered) _log.Info($"SIP: registered as extension {_options.FromExtension} ({granted} s). Incoming calls are declined.");
+                    Registered = true;
+                    if (!subscribeSent)
+                    {
+                        subscribeSent = true;
+                        await SendSubscribeAsync(current).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    throw new SipRefusedException($"The phone system refused the registration (SIP {status} {message.Reason}).");
+                }
+                continue;
+            }
+
+            if (callId != current.CallId || !cseq.EndsWith("SUBSCRIBE", StringComparison.OrdinalIgnoreCase))
+                continue;
 
             if (status is 401 or 407)
             {
                 if (current.SentCredentials)
                     throw new SipRefusedException("The phone system rejected the SIP authentication ID or password.", badCredentials: true);
 
-                // Learn our public address as the PBX sees it, for the Contact header.
-                var via = message.Header("Via");
-                if (SipMessage.Parameter(via, "received") is { Length: > 0 } received) contactHost = received.Contains(':') ? $"[{received}]" : received;
-                if (int.TryParse(SipMessage.Parameter(via, "rport"), out var rport) && rport > 0) contactPort = rport;
+                LearnPublicAddress(message);
 
                 var challengeHeader = message.Header(status == 401 ? "WWW-Authenticate" : "Proxy-Authenticate")
                     ?? throw new SipRefusedException($"The phone system asked for a login without a challenge (SIP {status}).");
@@ -376,6 +474,14 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             }
             else
             {
+                // Some PBXs only accept subscriptions from a registered phone. 404 means a wrong
+                // extension number, which registering would not fix.
+                if (!register && _options.RegisterMode == "auto" && status != 404)
+                {
+                    _log.Warn($"SIP: subscribe-only was refused (SIP {status} {message.Reason}). Retrying with a registration first.");
+                    _registerFallback = true;
+                    throw new RetryWithRegistrationException();
+                }
                 throw new SipRefusedException(status switch
                 {
                     403 => $"The phone system refused the BLF subscription to extension {_options.Extension} (SIP 403 Forbidden).",
@@ -385,6 +491,14 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 });
             }
         }
+        }
+
+        // Learn our public address as the PBX sees it, for the Contact header (NAT).
+        void LearnPublicAddress(SipMessage response)
+        {
+            var via = response.Header("Via");
+            if (SipMessage.Parameter(via, "received") is { Length: > 0 } received) contactHost = received.Contains(':') ? $"[{received}]" : received;
+            if (int.TryParse(SipMessage.Parameter(via, "rport"), out var rport) && rport > 0) contactPort = rport;
         }
     }
 

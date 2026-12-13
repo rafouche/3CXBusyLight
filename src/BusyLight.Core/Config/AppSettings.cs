@@ -15,6 +15,7 @@ public sealed class AppSettings
     public string SipAuthId { get; set; } = "";
     public string SipPassword { get; set; } = "";
     public string SipFromExtension { get; set; } = "";
+    public string SipRegister { get; set; } = "auto";
     public string RelayUrl { get; set; } = "";
     public string RelayKey { get; set; } = "";
     public string PbxUrl { get; set; } = "";
@@ -27,8 +28,8 @@ public sealed class AppSettings
     public string CallSource { get; set; } = "auto";
     public bool UseWebSocket { get; set; } = true;
     public IReadOnlyList<string> AvailableProfiles { get; set; } = new[] { "Available" };
-    public string DeviceModel { get; set; } = "luxafor_flag";
-    public string DriverType { get; set; } = "luxafor_usb";
+    public string DeviceModel { get; set; } = "screen";
+    public string DriverType { get; set; } = "screen";
     public int BrightnessPercent { get; set; } = 100;
     public RgbColor ColorRinging { get; set; } = new(0, 0, 255);
     public bool RingingBlink { get; set; } = true;
@@ -104,6 +105,7 @@ public sealed class AppSettings
             SipAuthId = store.Get(SettingDefinitions.SipAuthId).Trim(),
             SipPassword = store.Get(SettingDefinitions.SipPassword),
             SipFromExtension = store.Get(SettingDefinitions.SipFromExtension).Trim(),
+            SipRegister = store.Get(SettingDefinitions.SipRegister).Trim().ToLowerInvariant() switch { "never" => "never", "always" => "always", _ => "auto" },
             ConnectionMode = store.Get(SettingDefinitions.ConnectionMode).Trim().ToLowerInvariant(),
             RelayUrl = store.Get(SettingDefinitions.RelayUrl).Trim(),
             RelayKey = store.Get(SettingDefinitions.RelayKey).Trim(),
@@ -184,7 +186,7 @@ public sealed class AppSettings
     {
         var (host, port) = SipEndpoint!.Value;
         return new Sip.SipOptions(host, port, SipTransport == "tls", ExtensionNumber,
-            SipFromExtension.Length > 0 ? SipFromExtension : ExtensionNumber, SipAuthId, SipPassword);
+            SipFromExtension.Length > 0 ? SipFromExtension : ExtensionNumber, SipAuthId, SipPassword, RegisterMode: SipRegister);
     }
 
     /// <summary>The light command for a state, with brightness applied.</summary>

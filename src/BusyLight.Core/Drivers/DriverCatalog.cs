@@ -8,8 +8,16 @@ public sealed record DeviceModel(string Id, string DisplayName, string DriverTyp
 
 public static class DriverCatalog
 {
+    /// <summary>
+    /// Builds the on-screen demo light. Set by the Windows app; Core has no UI, so without it the
+    /// "screen" driver falls back to tray-icon-only.
+    /// </summary>
+    public static Func<ILog, BusyLightDriver>? ScreenDriverFactory { get; set; }
+
     public static readonly IReadOnlyList<DeviceModel> Models = new[]
     {
+        new DeviceModel("screen", "On-screen light (demo / test, no hardware)", "screen", null,
+            "Shows a round light in the corner of the screen. Use it to prove the phone-system connection before a real light is plugged in. Drag it to move it."),
         new DeviceModel("luxafor_flag", "Luxafor Flag / Flag 2 (USB)", "luxafor_usb", null,
             "Recommended. Small flag that clips to a monitor. Firmware strobe for ringing."),
         new DeviceModel("luxafor_other", "Luxafor Orb / Colorblind Flag / Bluetooth dongle (USB)", "luxafor_usb", null,
@@ -48,6 +56,7 @@ public static class DriverCatalog
             "blink1_usb" => new Blink1Driver(log),
             "http_webhook" => new HttpWebhookDriver(log, http, settings.WebhookTemplates, settings.WebhookHost,
                 settings.WebhookUserId, settings.BrightnessPercent, settings.WebhookTimeoutMs),
+            "screen" => ScreenDriverFactory?.Invoke(log) ?? new NullDriver(log),
             "none" => new NullDriver(log),
             _ => Unknown(settings.DriverType, log),
         };

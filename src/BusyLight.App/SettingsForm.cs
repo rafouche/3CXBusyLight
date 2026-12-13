@@ -34,6 +34,8 @@ internal sealed class SettingsForm : Form
     private readonly TextBox _sipAuthId = new();
     private readonly TextBox _sipPassword = new() { UseSystemPasswordChar = true };
     private readonly TextBox _sipFromExtension = new();
+    private readonly ComboBox _sipRegister = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private static readonly string[] RegisterModes = { "auto", "never", "always" };
     private readonly NumericUpDown _pollInterval = new() { Minimum = 0.5m, Maximum = 60, DecimalPlaces = 1, Increment = 0.5m };
     private readonly Button _testConnection = new() { Text = "Test Connection", AutoSize = true };
     private readonly Label _connectionResult = new() { AutoSize = true, MaximumSize = new Size(430, 0) };
@@ -125,21 +127,35 @@ internal sealed class SettingsForm : Form
         return table;
     }
 
-    private static void AddRow(TableLayoutPanel table, string label, Control control)
+    // Controls that belong to one connection mode; only the selected mode's rows are shown.
+    private readonly Dictionary<string, List<Control>> _modeControls = new();
+    private string? _rowMode;
+
+    private void AddRow(TableLayoutPanel table, string label, Control control)
     {
         var row = table.RowCount++;
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) }, 0, row);
+        var caption = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) };
+        table.Controls.Add(caption, 0, row);
         if (control is TextBox or ComboBox) control.Dock = DockStyle.Fill;
         table.Controls.Add(control, 1, row);
+        Track(caption, control);
     }
 
-    private static void AddWide(TableLayoutPanel table, Control control)
+    private void AddWide(TableLayoutPanel table, Control control)
     {
         var row = table.RowCount++;
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         table.Controls.Add(control, 0, row);
         table.SetColumnSpan(control, 2);
+        Track(control);
+    }
+
+    private void Track(params Control[] controls)
+    {
+        if (_rowMode == null) return;
+        if (!_modeControls.TryGetValue(_rowMode, out var list)) _modeControls[_rowMode] = list = new List<Control>();
+        list.AddRange(controls);
     }
 
     private static readonly string[] Modes = { "sip", "relay", "direct" };
@@ -159,6 +175,7 @@ internal sealed class SettingsForm : Form
         AddRow(table, "Connect through", _mode);
         AddRow(table, "Extension number", _extension);
 
+        _rowMode = "relay";
         AddWide(table, new Label
         {
             AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
@@ -167,6 +184,7 @@ internal sealed class SettingsForm : Form
         AddRow(table, "Relay URL", _relayUrl);
         AddRow(table, "Relay key", _relayKey);
 
+        _rowMode = "direct";
         AddWide(table, new Label
         {
             AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
@@ -177,10 +195,12 @@ internal sealed class SettingsForm : Form
         AddRow(table, "API key", _clientKey);
         AddRow(table, "Poll interval (sec)", _pollInterval);
 
+        _rowMode = "sip";
         AddWide(table, new Label
         {
             AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
-            Text = "SIP: watches the extension's busy lamp with the extension's own SIP credentials. " +
+            Text = "SIP: watches the extension's busy lamp with SIP credentials from the 3CX Admin Console " +
+                   "(Users > the user > IP Phone). No 3CX API licence or API key is needed. " +
                    "Shows on a call / not on a call only (no DND or Away).",
         });
         AddRow(table, "SIP server", _sipServer);
@@ -188,6 +208,14 @@ internal sealed class SettingsForm : Form
         AddRow(table, "SIP auth ID", _sipAuthId);
         AddRow(table, "SIP password", _sipPassword);
         AddRow(table, "Credentials ext.", _sipFromExtension);
+        _sipRegister.Items.AddRange(new object[]
+        {
+            "Automatic - register only if the PBX requires it",
+            "Never register",
+            "Always register",
+        });
+        AddRow(table, "Registration", _sipRegister);
+        _rowMode = null;
         AddWide(table, _testConnection);
         AddWide(table, _connectionResult);
         _pbxUrl.PlaceholderText = "https://mycompany.3cx.us";
@@ -212,11 +240,10 @@ internal sealed class SettingsForm : Form
     private void OnModeChanged()
     {
         var mode = Mode;
-        _relayUrl.Enabled = _relayKey.Enabled = mode == "relay";
-        _pbxUrl.Enabled = _clientId.Enabled = _clientKey.Enabled = _pollInterval.Enabled = mode == "direct";
+        // Show only the selected mode's fields, so SIP setup never shows API or relay boxes.
+        foreach (var (owner, controls) in _modeControls)
+            foreach (var control in controls) control.Visible = owner == mode;
         _callSource.Enabled = _useWebSocket.Enabled = _presenceInterval.Enabled = mode == "direct";
-        _sipServer.Enabled = _sipTransport.Enabled = _sipAuthId.Enabled = _sipPassword.Enabled =
-            _sipFromExtension.Enabled = mode == "sip";
         _availableProfiles.Enabled = mode != "sip";
     }
 
@@ -320,6 +347,7 @@ internal sealed class SettingsForm : Form
         _sipAuthId.Text = _loaded.SipAuthId;
         _sipPassword.PlaceholderText = _loaded.SipPassword.Length > 0 ? KeepStoredKey : "SIP authentication password";
         _sipFromExtension.Text = _loaded.SipFromExtension;
+        _sipRegister.SelectedIndex = Math.Max(0, Array.IndexOf(RegisterModes, _loaded.SipRegister));
         _relayUrl.Text = _loaded.RelayUrl;
         _relayKey.PlaceholderText = _loaded.RelayKey.Length > 0 ? KeepStoredKey : "from the password manager";
         _pbxUrl.Text = _loaded.PbxUrl;
@@ -385,6 +413,7 @@ internal sealed class SettingsForm : Form
             SipAuthId = _sipAuthId.Text.Trim(),
             SipPassword = _sipPassword.Text.Length > 0 ? _sipPassword.Text : _loaded.SipPassword,
             SipFromExtension = _sipFromExtension.Text.Trim(),
+            SipRegister = RegisterModes[Math.Max(0, _sipRegister.SelectedIndex)],
             RelayUrl = _relayUrl.Text.Trim(),
             RelayKey = _relayKey.Text.Length > 0 ? _relayKey.Text.Trim() : _loaded.RelayKey,
             PbxUrl = _pbxUrl.Text.Trim(),
@@ -460,6 +489,7 @@ internal sealed class SettingsForm : Form
             _store.Set(K.SipAuthId, s.SipAuthId);
             if (_sipPassword.Text.Length > 0) _store.Set(K.SipPassword, _sipPassword.Text);
             _store.Set(K.SipFromExtension, s.SipFromExtension);
+            _store.Set(K.SipRegister, s.SipRegister);
             _store.Set(K.RelayUrl, s.RelayUrl);
             if (_relayKey.Text.Length > 0) _store.Set(K.RelayKey, _relayKey.Text.Trim());
             _store.Set(K.PbxUrl, s.PbxUrl);
@@ -514,11 +544,21 @@ internal sealed class SettingsForm : Form
             if (s.ConnectionMode == "sip")
             {
                 await using var sip = new SipBlfMonitor(s.ToSipOptions(), _log);
-                var state = await sip.GetSnapshotAsync(timeout.Token);
+                PbxSnapshot state;
+                while (true)
+                {
+                    // A PBX that refuses subscribe-only makes the monitor reconnect once and register.
+                    try { state = await sip.GetSnapshotAsync(timeout.Token); break; }
+                    catch (PbxApiException ex) when (ex.Message.StartsWith("Reconnecting", StringComparison.Ordinal))
+                    {
+                        await Task.Delay(300, timeout.Token);
+                    }
+                }
                 _connectionResult.ForeColor = Color.DarkGreen;
                 _connectionResult.Text =
                     $"Subscribed to extension {s.ExtensionNumber} over SIP ({s.SipTransport.ToUpperInvariant()}). " +
-                    $"Right now: {(state.Activity == CallActivity.None ? "not on a call" : state.Activity.ToString())}.";
+                    $"Right now: {(state.Activity == CallActivity.None ? "not on a call" : state.Activity.ToString())}." +
+                    (sip.Registered ? " The PBX required a registration, so the light is registered and declines calls." : "");
                 return;
             }
             if (s.ConnectionMode == "relay")

@@ -17,6 +17,7 @@ public static class SettingDefinitions
     public const string SipAuthId = "sip_auth_id";
     public const string SipPassword = "sip_password";
     public const string SipFromExtension = "sip_from_extension";
+    public const string SipRegister = "sip_register";
     public const string PbxUrl = "pbx_url";
     public const string ClientId = "client_id";
     public const string ClientKey = "client_secret";
@@ -56,6 +57,8 @@ public static class SettingDefinitions
             "sip mode: the extension's SIP Authentication ID (3CX Admin Console > Users > the user > IP Phone / phone provisioning). Not the extension number."),
         new SettingDefinition(SipPassword, "",
             "sip mode: the extension's SIP authentication password. Stored encrypted for the current Windows user (DPAPI).", IsSensitive: true),
+        new SettingDefinition(SipRegister, "auto",
+            "sip mode: auto = subscribe without registering, and register only if the PBX refuses that. never = never register. always = always register first. When registered the app declines every incoming call, so it never rings."),
         new SettingDefinition(SipFromExtension, "",
             "sip mode: extension the SIP credentials belong to, if different from extension_number (a shared monitoring extension). Blank = same extension."),
         new SettingDefinition(RelayUrl, "",
@@ -80,10 +83,10 @@ public static class SettingDefinitions
             "direct mode: true = also listen on the Call Control WebSocket so changes show instantly; polling continues as a safety net."),
         new SettingDefinition(AvailableProfiles, "Available",
             "Comma-separated 3CX status profile names that count as Available. Any other profile (Away, Out of office, Custom 1, Custom 2) shows the Away/DND color."),
-        new SettingDefinition(DeviceModel, "luxafor_flag",
+        new SettingDefinition(DeviceModel, "screen",
             "Busy light make/model chosen in Settings. Informational; driver_type decides which driver is loaded."),
-        new SettingDefinition(DriverType, "luxafor_usb",
-            "Light driver: luxafor_usb, kuando_usb, blynclight_usb, blink1_usb, http_webhook, or none (tray icon only)."),
+        new SettingDefinition(DriverType, "screen",
+            "Light driver: screen (on-screen demo light, no hardware), luxafor_usb, kuando_usb, blynclight_usb, blink1_usb, http_webhook, or none (tray icon only)."),
         new SettingDefinition(BrightnessPercent, "100",
             "Light brightness, 1 to 100."),
         new SettingDefinition(LightScheme, "simple",

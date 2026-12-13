@@ -29,6 +29,9 @@ internal sealed class FakeSipPbx : IAsyncDisposable
 
     public int Port { get; }
     public int RefuseWith;                       // e.g. 403: refuse authenticated SUBSCRIBEs
+    public bool RequireRegistration;             // refuse SUBSCRIBE (403) until the client has registered
+    public bool IsRegistered;
+    public readonly List<SipMessage> Registers = new();
     public int GrantExpires = 300;
     public string InitialState = "";             // dialog XML sent in the first NOTIFY
     public bool SendInitialNotify = true;
@@ -44,8 +47,23 @@ internal sealed class FakeSipPbx : IAsyncDisposable
         _ = Task.Run(AcceptLoopAsync);
     }
 
-    public SipOptions Options(string password = Password, int expires = 300) =>
-        new("127.0.0.1", Port, false, "105", "105", AuthId, password, expires);
+    public SipOptions Options(string password = Password, int expires = 300, string register = "auto") =>
+        new("127.0.0.1", Port, false, "105", "105", AuthId, password, expires, register);
+
+    /// <summary>Offer a call to the registered client, as the PBX does to every phone of an extension.</summary>
+    public async Task InviteAsync()
+    {
+        var contact = Registers.Last().Header("Contact")!.Trim('<', '>');
+        var headers = new List<KeyValuePair<string, string>>
+        {
+            new("Via", $"SIP/2.0/TCP 127.0.0.1:{Port};branch=z9hG4bK{Guid.NewGuid():N}"),
+            new("From", "<sip:200@pbx>;tag=caller"), new("To", "<sip:105@pbx>"),
+            new("Call-ID", "invite-1"), new("CSeq", "1 INVITE"),
+        };
+        Stream stream;
+        lock (_gate) stream = _stream!;
+        await stream.WriteAsync(SipMessage.Build($"INVITE {contact} SIP/2.0", headers));
+    }
 
     public Task WaitForSubscriptionAsync() { lock (_gate) return _subscribed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
 
@@ -111,8 +129,9 @@ internal sealed class FakeSipPbx : IAsyncDisposable
             while (await reader.ReadAsync(_cts.Token) is { } message)
             {
                 if (message.IsResponse) { lock (Replies) Replies.Add(message); continue; }
-                if (message.Method != "SUBSCRIBE") continue;
-                lock (Subscribes) Subscribes.Add(message);
+                if (message.Method is not ("SUBSCRIBE" or "REGISTER")) continue;
+                if (message.Method == "SUBSCRIBE") lock (Subscribes) Subscribes.Add(message);
+                else lock (Registers) Registers.Add(message);
 
                 var authorization = message.Header("Authorization");
                 if (authorization == null)
@@ -125,11 +144,22 @@ internal sealed class FakeSipPbx : IAsyncDisposable
                 var given = SipDigest.ParseChallenge(authorization);
                 var expected = SipDigest.ParseChallenge(SipDigest.BuildAuthorization(
                     new Dictionary<string, string> { ["realm"] = Realm, ["nonce"] = Nonce, ["algorithm"] = "MD5", ["qop"] = "auth" },
-                    "SUBSCRIBE", given["uri"], AuthId, Password, given["cnonce"]));
+                    message.Method!, given["uri"], AuthId, Password, given["cnonce"]));
                 if (given["username"] != AuthId || given["response"] != expected["response"])
                 {
                     await RespondAsync(stream, message, remote, 401, "Unauthorized",
                         new("WWW-Authenticate", $"Digest realm=\"{Realm}\", nonce=\"{Nonce}\", algorithm=MD5, qop=\"auth\""));
+                    continue;
+                }
+                if (message.Method == "REGISTER")
+                {
+                    IsRegistered = true;
+                    await RespondAsync(stream, message, remote, 200, "OK", new("Expires", "300"));
+                    continue;
+                }
+                if (RequireRegistration && !IsRegistered)
+                {
+                    await RespondAsync(stream, message, remote, 403, "Forbidden");
                     continue;
                 }
                 if (RefuseWith != 0)
@@ -246,10 +276,54 @@ public class SipTests
     }
 
     [Fact]
+    public async Task Falls_back_to_registering_when_the_pbx_refuses_subscribe_only()
+    {
+        await using var pbx = new FakeSipPbx { RequireRegistration = true, InitialState = FakeSipPbx.Dialog("d1", "confirmed", "recipient") };
+        await using var monitor = new SipBlfMonitor(pbx.Options(), NullLog.Instance);
+
+        CallActivity activity;
+        while (true)
+        {
+            try { activity = await NextAsync(monitor); break; }
+            catch (PbxApiException ex) { Assert.Contains("Reconnecting", ex.Message); await Task.Delay(50); }
+        }
+        Assert.Equal(CallActivity.OnCall, activity);
+        Assert.True(monitor.Registered);
+        Assert.Equal(2, pbx.Connections);                    // subscribe-only refused, then a second connection
+        Assert.Equal(2, pbx.Registers.Count);                // challenge, then with credentials
+        Assert.StartsWith("REGISTER sip:127.0.0.1 SIP/2.0", pbx.Registers[0].StartLine);
+        Assert.Contains("username=", pbx.Registers[1].Header("Authorization"));
+
+        // Registered means the PBX will offer it calls. It must decline, never ring or answer.
+        await pbx.InviteAsync();
+        await Task.Delay(300);
+        lock (pbx.Replies) Assert.Contains(pbx.Replies, r => r.StatusCode == 480 && r.Header("Call-ID") == "invite-1");
+    }
+
+    [Fact]
+    public async Task Register_never_does_not_fall_back()
+    {
+        await using var pbx = new FakeSipPbx { RequireRegistration = true };
+        await using var monitor = new SipBlfMonitor(pbx.Options(register: "never"), NullLog.Instance);
+        var ex = await Assert.ThrowsAsync<PbxApiException>(() => monitor.GetSnapshotAsync(CancellationToken.None));
+        Assert.Contains("SIP 403", ex.Message);
+        Assert.Empty(pbx.Registers);
+    }
+
+    [Fact]
+    public async Task Register_always_registers_before_subscribing()
+    {
+        await using var pbx = new FakeSipPbx { RequireRegistration = true };
+        await using var monitor = new SipBlfMonitor(pbx.Options(register: "always"), NullLog.Instance);
+        Assert.Equal(CallActivity.None, await NextAsync(monitor));
+        Assert.Equal(1, pbx.Connections);
+    }
+
+    [Fact]
     public async Task Refused_subscription_reports_the_sip_status()
     {
         await using var pbx = new FakeSipPbx { RefuseWith = 403 };
-        await using var monitor = new SipBlfMonitor(pbx.Options(), NullLog.Instance);
+        await using var monitor = new SipBlfMonitor(pbx.Options(register: "never"), NullLog.Instance);
         var ex = await Assert.ThrowsAsync<PbxApiException>(() => monitor.GetSnapshotAsync(CancellationToken.None));
         Assert.Contains("SIP 403", ex.Message);
     }

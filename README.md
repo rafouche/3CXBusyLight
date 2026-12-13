@@ -79,19 +79,25 @@ Device Manager and it is a one-line addition in `UsbDrivers.cs`.
 
 ## 2. Prerequisites and order of operations
 
+**SIP mode (default). No 3CX API licence, API client, or relay is needed.**
+
+1. A 3CX edition that lets you add an IP phone to the user (section 3c). That is where the SIP
+   credentials come from.
+2. **Network:** the desk PC must reach the PBX on TCP 5060 (or TLS 5061).
+3. Windows 10/11 x64. No .NET install needed (the exe is self-contained).
+4. A light from section 1 - or none yet: the built-in **on-screen light** proves the connection first.
+
+Order: (1) create the SIP credentials in 3CX, (2) run the exe and test with the on-screen light,
+(3) plug in the real light and select its model.
+
+**Relay and direct modes only** (skip this for SIP):
+
 1. **3CX licence:** the 3CX API requires **V20 with an 8SC or larger Enterprise / AI Edition licence**
    (3CX renamed Enterprise to "AI Edition" in 2026). Lower editions do not have Integrations > API.
-   Check the licence before promising this to a client.
 2. **System Owner login** to the 3CX Admin Console, to create the API client.
-3. **Network:** desk PCs need outbound HTTPS to the relay (relay mode) or to the PBX (direct mode).
-4. **A light** from section 1.
-5. Windows 10/11 x64. No .NET install needed (the exe is self-contained).
+3. **Network:** outbound HTTPS to the relay (relay mode) or to the PBX (direct mode).
 
 Order: (1) 3CX API client, (2) relay tenant + secrets, (3) verify the relay, (4) install desks.
-
-**SIP mode** needs none of items 1-3. It needs instead: SIP credentials for the extension (section 3c),
-and the desk PC must reach the PBX on TCP 5060 (or TLS 5061). Order: (1) create the SIP credentials in
-3CX, (2) pilot one desk, (3) install the rest.
 
 ---
 
@@ -177,9 +183,21 @@ Pilot checklist (the things not yet confirmed on a real 3CX):
 | Leave it running over lunch, then make a call | Still works (subscription renewals and NAT keep-alive) |
 | Sleep the PC, wake it | Light is correct again within about 10 seconds |
 
-If the first check fails with `SIP 403` or `SIP 489`, the PBX will not accept a subscription from a
-client that has not registered. Send the log (`log_level = debug`) to the developer; the fix is to add
-a registration step, which would be done with a dedicated low-privilege extension.
+**Registration fallback.** If the PBX refuses a subscription from a client that has not registered
+(any refusal other than "extension not found"), the app reconnects once, registers with the same
+credentials, and subscribes again. This is automatic (`sip_register = auto`). Test Connection then adds
+"The PBX required a registration..." to its result, and the log shows `SIP: subscribe-only was refused`
+followed by `SIP: registered as extension ...`. Side effects of being registered:
+
+- The light appears as one more registered device on the extension in the 3CX console.
+- 3CX offers it every incoming call. The app declines each one immediately (SIP 480), so it never rings
+  or answers and the user's real phones keep ringing. **Verify on the pilot** that calls still ring the
+  desk phone and mobile app normally, and that the user does not show as "busy" or get a missed-call
+  entry because of the light. If either happens, set **Registration** to `Never register` and use relay
+  mode for that client.
+
+Set **Registration** to `Never register` to forbid the fallback, or `Always register` to skip the
+subscribe-only attempt.
 
 Rollback: switch **Connect through** back to relay or direct, and delete the phone entry created in
 step 2 (that also revokes the SIP password).
@@ -206,9 +224,13 @@ winget install Microsoft.DotNet.SDK.8
 3. On the **Connection** tab the mode is already **SIP busy lamp (BLF)**. Enter the extension number,
    SIP server, SIP auth ID and SIP password (section 3c) and click **Test Connection**. Expected: green
    text, `Subscribed to extension ...`.
-4. On the **Busy Light** tab choose the make/model and click **Test Light**. Expected: the light turns
-   red, then off.
-5. Click **Save**. The downloaded copy can now be deleted.
+4. On the **Busy Light** tab leave **Busy light** on **On-screen light (demo / test)** for now and click
+   **Test Light**. Expected: a round light appears in the bottom-right corner of the screen, turns red,
+   then goes dark. Click **Save**, then place a test call: the on-screen light turns red while the
+   extension is on a call. This proves the connection with no hardware involved.
+5. Plug in the real light, open **Settings...** again, choose its make/model on the **Busy Light** tab
+   and click **Test Light**. Expected: the light turns red, then off.
+6. Click **Save**. The downloaded copy can now be deleted.
 
 To change settings later: **right-click the tray icon > Settings...**, double-click the tray icon, or
 just run `3CXBusyLight.exe` again (from the Start menu search, or any copy) - if it is already running
@@ -304,6 +326,7 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 | `sip_transport` | `tcp` | SIP mode: `tcp` or `tls`. UDP is not supported. |
 | `sip_auth_id` | | SIP mode: SIP authentication ID from section 3c |
 | `sip_password` | | SIP mode: SIP password. Encrypted like `relay_key`. |
+| `sip_register` | `auto` | SIP mode: `auto` (register only if the PBX refuses subscribe-only), `never`, `always`. See section 3c. |
 | `sip_from_extension` | | SIP mode: extension the credentials belong to, if not the watched extension. Blank = same. |
 | `light_scheme` | `simple` | `simple` = `color_on_call` while on a call, off otherwise. `full` = a color per state (use with relay or direct). |
 | `relay_url` | | Relay mode: `https://busylight-relay.<account>.workers.dev`. Must be https. |
@@ -317,7 +340,7 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 | `call_source` | `auto` | Direct mode: `auto` (Call Control, fall back to ActiveCalls), `callcontrol`, or `xapi` |
 | `use_websocket` | `true` | Direct mode: listen for Call Control events for instant updates |
 | `available_profiles` | `Available` | Profile names that count as available. Everything else is amber. 3CX names: `Available`, `Away`, `Out of office` (shown as Do Not Disturb), `Custom 1`, `Custom 2`. |
-| `device_model` / `driver_type` | `luxafor_flag` / `luxafor_usb` | Chosen light and its driver (`luxafor_usb`, `kuando_usb`, `blynclight_usb`, `blink1_usb`, `http_webhook`, `none`) |
+| `device_model` / `driver_type` | `screen` / `screen` | Chosen light and its driver (`screen` = on-screen demo light, `luxafor_usb`, `kuando_usb`, `blynclight_usb`, `blink1_usb`, `http_webhook`, `none`) |
 | `brightness_percent` | `100` | 1-100 |
 | `color_ringing`, `color_on_call`, `color_away`, `color_available`, `color_unknown` | `0000FF`, `FF0000`, `FF9000`, `00FF00`, `off` | `RRGGBB` or `off` |
 | `ringing_blink` | `true` | Blink while ringing |
@@ -409,7 +432,7 @@ Project layout:
 Adding a new USB light: subclass `HidBusyLightDriver` in `UsbDrivers.cs` (USB IDs + `BuildReport`), add a
 `case` in `DriverCatalog.Create`, and add a row to `DriverCatalog.Models`.
 
-Tests: `dotnet test` (76 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
+Tests: `dotnet test` (79 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
 Available, Ringing, active mobile-app call and DND/Away with mocked 3CX responses, plus the ActiveCalls
 fallback, token refresh, long polling, PBX outage, each USB packet format, USB unplug recovery and the
 webhook presets.
@@ -424,7 +447,8 @@ webhook presets.
 | "Cannot reach the relay" / "did not answer like a busylight relay" | Relay URL typo, or a web filter is blocking it. Open `<relay url>/health` in a browser on that PC. |
 | "The relay cannot reach the phone system right now" | The problem is between the relay and 3CX, not on this PC. Run the verify step in relay/README.md. |
 | SIP: "rejected the SIP authentication ID or password" | Wrong auth ID (it is not the extension number) or password, or the phone entry was deleted. The app waits 5 minutes before retrying on purpose; fix the values first. |
-| SIP: "SIP 403" / "SIP 489" / other SIP status | The PBX refused the subscription. See the end of section 3c. |
+| SIP: "SIP 403" / "SIP 489" / other SIP status | The PBX refused the subscription even after the registration fallback (or Registration is set to Never). See the end of section 3c. |
+| No real light yet, or unsure the light is the problem | Set **Busy light** to **On-screen light**. If the on-screen light follows calls, the connection is good and the fault is the hardware or model selection. |
 | SIP: cannot connect / no answer in time | TCP 5060 (or 5061 for tls) blocked between the desk and the PBX, remote SIP blocked for the user, or the PC's public IP is on the 3CX IP blacklist. |
 | SIP: light never shows amber/green | Expected. SIP mode knows call state only. Use relay or direct mode for DND/Away. |
 | "3CX rejected the API credentials" | Direct mode: Client ID / API key typo, or the API client was deleted. |
