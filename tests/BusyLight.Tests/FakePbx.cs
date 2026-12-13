@@ -57,6 +57,7 @@ internal sealed class FakePbx : HttpMessageHandler
 
     public static AppSettings Settings(string callSource = "auto") => new()
     {
+        LightScheme = "full",
         ConnectionMode = "direct",
         PbxUrl = "https://pbx.example.com",
         ClientId = "busylight105",

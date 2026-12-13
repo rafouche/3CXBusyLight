@@ -8,9 +8,15 @@ namespace BusyLight.App;
 internal static class Program
 {
     /// <summary>
-    /// 3CXBusyLight.exe                      start the tray app
-    /// 3CXBusyLight.exe --set key=value ...  write settings and exit (used by the install script).
-    /// Exit codes: 0 ok, 2 bad argument, 3 could not write settings.
+    /// 3CXBusyLight.exe                      start the tray app. Started from outside the install folder it
+    ///                                       offers to install first; if a copy is already running it opens
+    ///                                       that copy's Settings window instead.
+    /// 3CXBusyLight.exe --settings           start (or signal the running copy) and open Settings
+    /// 3CXBusyLight.exe --portable           run from the current location without the install prompt
+    /// 3CXBusyLight.exe --install [--set key=value ...]   silent per-user install, then start (for RMM)
+    /// 3CXBusyLight.exe --uninstall [--quiet] [--remove-data]
+    /// 3CXBusyLight.exe --set key=value ...  write settings and exit
+    /// Exit codes: 0 ok, 1 fatal, 2 bad argument, 3 could not write settings, 4 install/uninstall failed.
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
@@ -18,12 +24,51 @@ internal static class Program
         var log = new RollingFileLog(AppPaths.LogDirectory);
         var store = new ConfigStore(AppPaths.DatabasePath, new DpapiProtector());
 
-        if (args.Length > 0) return RunCommandLine(args, store, log);
+        bool Has(string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+        var openSettings = Has("--settings");
+        var portable = Has("--portable") || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BUSYLIGHT_DATA_DIR"));
 
-        using var mutex = new Mutex(initiallyOwned: true, @"Local\3CXBusyLight", out var isFirstInstance);
-        if (!isFirstInstance) return 0; // already running in this session
+        if (Has("--uninstall") || Has("--install"))
+        {
+            ApplicationConfiguration.Initialize();
+            if (Has("--uninstall")) return SelfInstaller.Uninstall(log, Has("--quiet"), Has("--remove-data"));
+            var setArgs = args.Where(a => !a.Equals("--install", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (setArgs.Length > 0)
+            {
+                var result = RunCommandLine(setArgs, store, log);
+                if (result != 0) return result;
+            }
+            try
+            {
+                SelfInstaller.Install(log, enableAutoStart: true);
+                SelfInstaller.StartInstalled("");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                log.Error("Install failed.", ex);
+                return 4;
+            }
+        }
+        if (args.Length > 0 && !openSettings && !Has("--portable")) return RunCommandLine(args, store, log);
 
         ApplicationConfiguration.Initialize();
+
+        // Double-clicking a downloaded copy: offer to install it, then hand over to the installed copy.
+        if (!portable && !SelfInstaller.RunningInstalledCopy)
+        {
+            var choice = SelfInstaller.OfferInstall(log);
+            if (choice != SelfInstaller.Choice.RunFromHere) return 0;
+        }
+
+        using var mutex = new Mutex(initiallyOwned: true, @"Local\3CXBusyLight", out var isFirstInstance);
+        if (!isFirstInstance)
+        {
+            // Already running in this session: starting it again is how a user asks for Settings.
+            InstanceSignals.AskRunningCopyToOpenSettings();
+            return 0;
+        }
+
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => log.Error("Unhandled UI error.", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error("Unhandled error.", e.ExceptionObject as Exception);
@@ -33,7 +78,10 @@ internal static class Program
         {
             var firstRun = store.EnsureCreated();
             log.Info($"3CX Busy Light {Application.ProductVersion} starting. Data folder: {AppPaths.DataDirectory}");
-            Application.Run(new TrayAppContext(store, log, firstRun));
+            if (SelfInstaller.RunningInstalledCopy) SelfInstaller.RegisterUninstallEntry();
+            var context = new TrayAppContext(store, log, firstRun || openSettings);
+            using var signals = InstanceSignals.Listen(context.RequestOpenSettings, context.RequestQuit);
+            Application.Run(context);
             log.Info("Exited.");
             return 0;
         }

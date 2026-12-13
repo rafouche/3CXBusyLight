@@ -7,9 +7,9 @@ namespace BusyLight.Core.Config;
 public sealed class AppSettings
 {
     /// <summary>sip, relay or direct.</summary>
-    public string ConnectionMode { get; set; } = "relay";
+    public string ConnectionMode { get; set; } = "sip";
     /// <summary>full or simple (on a call = color, anything else = off).</summary>
-    public string LightScheme { get; set; } = "full";
+    public string LightScheme { get; set; } = "simple";
     public string SipServer { get; set; } = "";
     public string SipTransport { get; set; } = "tcp";
     public string SipAuthId { get; set; } = "";
@@ -98,7 +98,7 @@ public sealed class AppSettings
     {
         var s = new AppSettings
         {
-            LightScheme = store.Get(SettingDefinitions.LightScheme).Trim().ToLowerInvariant() == "simple" ? "simple" : "full",
+            LightScheme = store.Get(SettingDefinitions.LightScheme).Trim().ToLowerInvariant() == "full" ? "full" : "simple",
             SipServer = store.Get(SettingDefinitions.SipServer).Trim(),
             SipTransport = store.Get(SettingDefinitions.SipTransport).Trim().ToLowerInvariant(),
             SipAuthId = store.Get(SettingDefinitions.SipAuthId).Trim(),

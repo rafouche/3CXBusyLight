@@ -142,7 +142,7 @@ internal sealed class SettingsForm : Form
         table.SetColumnSpan(control, 2);
     }
 
-    private static readonly string[] Modes = { "relay", "direct", "sip" };
+    private static readonly string[] Modes = { "sip", "relay", "direct" };
     private string Mode => Modes[Math.Clamp(_mode.SelectedIndex, 0, Modes.Length - 1)];
     private bool SimpleScheme => _scheme.SelectedIndex == 1;
 
@@ -151,9 +151,9 @@ internal sealed class SettingsForm : Form
         var table = NewTable();
         _mode.Items.AddRange(new object[]
         {
+            "SIP busy lamp (BLF) - no API, call state only",
             "Busylight relay (3CX API through a central server)",
             "Direct to the 3CX API",
-            "SIP busy lamp (BLF) - no API, call state only",
         });
         _sipTransport.Items.AddRange(new object[] { "tcp", "tls" });
         AddRow(table, "Connect through", _mode);
@@ -201,7 +201,7 @@ internal sealed class SettingsForm : Form
             OnModeChanged();
             // SIP only knows on a call / not on a call, so red-or-off is the natural choice there.
             if (_loadingValues) return;
-            if (Mode == "sip") _scheme.SelectedIndex = 1;
+            _scheme.SelectedIndex = Mode == "sip" ? 1 : 0; // the API modes can show every state
         };
 
         var page = new TabPage("Connection") { AutoScroll = true };

@@ -40,6 +40,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private bool _iconBlink;
     private bool _blinkPhase;
     private bool _settingsOpen;
+    private SettingsForm? _settingsForm;
     private Icon? _currentIcon;
 
     public TrayAppContext(ConfigStore store, RollingFileLog log, bool firstRun)
@@ -207,9 +208,24 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    /// <summary>Thread-safe: a second launch of the exe asked for the Settings window.</summary>
+    public void RequestOpenSettings() => _ui.BeginInvoke(OpenSettings);
+
+    /// <summary>Thread-safe: an installer or uninstaller asked this copy to close.</summary>
+    public void RequestQuit() => _ui.BeginInvoke(() =>
+    {
+        _settingsForm?.Close();
+        Quit();
+    });
+
     private void OpenSettings()
     {
-        if (_settingsOpen) return;
+        if (_settingsOpen)
+        {
+            // Already open (perhaps behind another window): bring it to the front.
+            _settingsForm?.Activate();
+            return;
+        }
         _settingsOpen = true;
         try
         {
@@ -218,6 +234,7 @@ internal sealed class TrayAppContext : ApplicationContext
             StopMonitoring();
             ShowStatus(new EngineStatus(LightState.Unknown, null, "Paused while Settings is open.", null));
             using var form = new SettingsForm(_store, _log, _pbxHttp, _relayHttp, _lightHttp);
+            _settingsForm = form;
             form.ShowDialog();
             _autoStartItem.Checked = AutoStart.IsEnabled;
         }
@@ -227,6 +244,7 @@ internal sealed class TrayAppContext : ApplicationContext
         }
         finally
         {
+            _settingsForm = null;
             _settingsOpen = false;
             StartMonitoring();
         }

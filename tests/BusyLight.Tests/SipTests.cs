@@ -376,7 +376,7 @@ public class LightSchemeTests
     [Fact]
     public void Full_scheme_is_unchanged()
     {
-        var s = new AppSettings();
+        var s = new AppSettings { LightScheme = "full" };
         Assert.Equal(LightEffect.Blink, s.CommandFor(LightState.Ringing).Effect);
         Assert.Equal(LightEffect.Solid, s.CommandFor(LightState.Available).Effect);
     }

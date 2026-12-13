@@ -17,10 +17,10 @@ internal static class AutoStart
         }
     }
 
-    public static void Set(bool enabled)
+    public static void Set(bool enabled, string? exePath = null)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (enabled) key.SetValue(ValueName, $"\"{Environment.ProcessPath}\"");
+        if (enabled) key.SetValue(ValueName, $"\"{exePath ?? Environment.ProcessPath}\"");
         else key.DeleteValue(ValueName, throwOnMissingValue: false);
     }
 }

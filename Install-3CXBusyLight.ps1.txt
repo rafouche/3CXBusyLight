@@ -32,7 +32,7 @@
     Extension number to watch. Env: busylightExtension
 
 .PARAMETER ConnectionMode
-    sip, relay (default for new installs) or direct. Env: busylightConnectionMode
+    sip (default for new installs), relay or direct. Env: busylightConnectionMode
 
 .PARAMETER SipServer
     SIP mode only. PBX host name, optionally host:port. For example mycompany.3cx.us
@@ -54,7 +54,7 @@
     being watched. Blank = same extension. Env: busylightSipFromExtension
 
 .PARAMETER LightScheme
-    full (a color per state) or simple (lit while on a call, otherwise off).
+    simple (default: lit while on a call, otherwise off) or full (a color per state).
     Env: busylightLightScheme
 
 .PARAMETER PbxUrl
@@ -194,6 +194,7 @@ try {
     if ($doUninstall) {
         Stop-BusyLight
         Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+        Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\3CXBusyLight' -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
         if ($doRemoveData -and (Test-Path $dataDir)) {
             Remove-Item $dataDir -Recurse -Force

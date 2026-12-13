@@ -26,9 +26,9 @@ The app has three ways to learn the extension's state (`connection_mode`):
 | `relay` | 3CX API licence + the Cloudflare relay | Ringing, on a call, DND/Away, available | 3a |
 | `direct` | 3CX API licence, one API client per desk | Same as relay | 3b |
 
-**SIP mode is the simplest:** the desk opens one SIP connection to the PBX and subscribes to its own
-extension's busy lamp (BLF), exactly as a desk phone's BLF key does. Pair it with the **Simple** color
-scheme for "red while on a call, otherwise off". It is new and has **not yet been proven against a live
+**SIP mode is the default and the simplest:** the desk opens one SIP connection to the PBX and subscribes to its own
+extension's busy lamp (BLF), exactly as a desk phone's BLF key does. It uses the **Simple** color
+scheme by default: "red while on a call, otherwise off". It is new and has **not yet been proven against a live
 3CX system** - run the pilot in section 3c before rolling it out.
 
 | Extension state | Light |
@@ -97,7 +97,7 @@ and the desk PC must reach the PBX on TCP 5060 (or TLS 5061). Order: (1) create 
 
 ## 3. Connect to 3CX
 
-### 3a. Relay mode (standard)
+### 3a. Relay mode
 
 Follow [relay/README.md](relay/README.md), "Deploy / add a client". You end up with a **relay URL** and
 a **relay key** for the client site. Every desk at that site uses the same two values plus its own
@@ -156,7 +156,7 @@ client. The pilot answers the open questions listed at the end of this section.
    - **Transport:** `tcp`, or `tls` if the PBX has a valid certificate and 5061 is open
    - **SIP auth ID / SIP password:** from step 2
    - **Credentials ext.:** leave blank
-5. On the **Busy Light** tab set **Colors** to `Simple` (selected automatically when you pick SIP).
+5. On the **Busy Light** tab confirm **Colors** is `Simple` (the default).
 6. Click **Test Connection**. Expected: `Subscribed to extension 105 over SIP (TCP). Right now: not on a call.`
 7. **Save.**
 
@@ -195,17 +195,32 @@ winget install Microsoft.DotNet.SDK.8
 .\Build-3CXBusyLight.ps1        # runs the unit tests, then writes .\dist\3CXBusyLight.exe
 ```
 
-### Option A: by hand
+### Option A: run the exe (standard)
 
-1. Copy `3CXBusyLight.exe` to the PC and run it **as the user** (not as admin).
-2. The Settings window opens on first run. On the **Connection** tab enter the extension number,
-   relay URL and relay key (or choose "Direct to the 3CX PBX" and fill in the PBX details), then click
-   **Test Connection**. Expected: green text with the extension's name and status.
-3. On the **Busy Light** tab choose the make/model and click **Test Light**. Expected: blue blink,
-   red, amber, green, then off.
-4. Click **Save**. "Start with Windows" is ticked by default.
+1. Copy `3CXBusyLight.exe` to the PC (Downloads is fine) and double-click it **as the user** (not as
+   admin).
+2. It asks **"Install 3CX Busy Light for this Windows user?"** Click **Yes**. It copies itself to
+   `%LOCALAPPDATA%\Programs\3CXBusyLight`, adds itself to Windows startup and to **Settings > Apps >
+   Installed apps**, then opens the Settings window. (**No** runs it once from where it is, without
+   installing.)
+3. On the **Connection** tab the mode is already **SIP busy lamp (BLF)**. Enter the extension number,
+   SIP server, SIP auth ID and SIP password (section 3c) and click **Test Connection**. Expected: green
+   text, `Subscribed to extension ...`.
+4. On the **Busy Light** tab choose the make/model and click **Test Light**. Expected: the light turns
+   red, then off.
+5. Click **Save**. The downloaded copy can now be deleted.
+
+To change settings later: **right-click the tray icon > Settings...**, double-click the tray icon, or
+just run `3CXBusyLight.exe` again (from the Start menu search, or any copy) - if it is already running
+it opens Settings instead of starting twice.
+
+To upgrade: run the new exe and click **Yes** to replace the installed version. Settings are kept.
 
 ### Option B: scripted (NinjaOne or command line)
+
+For mass deployment only; a single desk does not need PowerShell. The exe can also install itself
+silently: `3CXBusyLight.exe --install --set sip_server=mycompany.3cx.us --set extension_number=105 ...`
+(exit `0` ok, `2` bad argument, `3` settings rejected, `4` copy failed).
 
 Run `Install-3CXBusyLight.ps1` **as the logged-on user** (NinjaOne: *Run As = Current Logged on User*).
 It must not run as SYSTEM: the API key is encrypted for the user's Windows account.
@@ -244,10 +259,16 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 
 ### Rollback / uninstall
 
+**Settings > Apps > Installed apps > 3CX Busy Light > Uninstall.** It asks whether to delete the
+settings and logs as well. Scripted equivalents:
+
 ```powershell
-.\Install-3CXBusyLight.ps1 -Uninstall              # removes the program and autostart entry
-.\Install-3CXBusyLight.ps1 -Uninstall -RemoveData  # also deletes settings and logs
+& "$env:LOCALAPPDATA\Programs\3CXBusyLight\3CXBusyLight.exe" --uninstall --quiet                # keep settings
+& "$env:LOCALAPPDATA\Programs\3CXBusyLight\3CXBusyLight.exe" --uninstall --quiet --remove-data  # delete settings and logs
+.\Install-3CXBusyLight.ps1 -Uninstall [-RemoveData]                                              # same result
 ```
+
+SIP mode: also delete the phone entry created in section 3c so the SIP password stops working.
 
 Direct mode only: also delete that desk's API client in 3CX (**Integrations > API**) so the key stops
 working. In relay mode nothing changes on the PBX when a desk is removed.
@@ -260,7 +281,7 @@ working. In relay mode nothing changes on the PBX when a desk is removed.
 |---|---|
 | `Status: 105 (On Call)` | Current extension and state. Hover for the last error, if any. |
 | Test Light (Cycle Colors) | Shows each state for 2 seconds, then returns to live state. |
-| Settings... | Opens the configuration window (replaces "Open config.yaml": settings live in SQLite, not a text file). Monitoring pauses while it is open. Double-clicking the icon does the same. |
+| Settings... | Opens the configuration window (replaces "Open config.yaml": settings live in SQLite, not a text file). Monitoring pauses while it is open. Double-clicking the icon, or running the exe again, does the same. |
 | Open Log Folder | Opens `%LOCALAPPDATA%\3CXBusyLight\logs`. |
 | Reconnect Now | Starts the connection over and re-reads the state immediately. |
 | Start with Windows | Toggles the per-user autostart entry. |
@@ -278,13 +299,13 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 
 | Key | Default | Meaning |
 |---|---|---|
-| `connection_mode` | `relay` | `sip`, `relay` or `direct` |
+| `connection_mode` | `sip` | `sip`, `relay` or `direct` |
 | `sip_server` | | SIP mode: PBX host, optionally `host:port`. Default port 5060 (tcp) / 5061 (tls). |
 | `sip_transport` | `tcp` | SIP mode: `tcp` or `tls`. UDP is not supported. |
 | `sip_auth_id` | | SIP mode: SIP authentication ID from section 3c |
 | `sip_password` | | SIP mode: SIP password. Encrypted like `relay_key`. |
 | `sip_from_extension` | | SIP mode: extension the credentials belong to, if not the watched extension. Blank = same. |
-| `light_scheme` | `full` | `full` = a color per state. `simple` = `color_on_call` while on a call, off otherwise. |
+| `light_scheme` | `simple` | `simple` = `color_on_call` while on a call, off otherwise. `full` = a color per state (use with relay or direct). |
 | `relay_url` | | Relay mode: `https://busylight-relay.<account>.workers.dev`. Must be https. |
 | `relay_key` | | Relay mode: the site's relay key. Stored encrypted with Windows DPAPI for the current user; a copied database cannot be decrypted on another PC or account. |
 | `extension_number` | | Extension to watch |
@@ -340,7 +361,7 @@ Shelly notes: a Shelly Plus RGBW PM must be in the **rgb** profile for `RGB.Set`
 
 ## 7. How it works
 
-Relay mode (standard):
+Relay mode:
 
 ```
 3CX v20 PBX                 busylight-relay (Cloudflare Worker)          3CXBusyLight.exe (tray, per user)              Light

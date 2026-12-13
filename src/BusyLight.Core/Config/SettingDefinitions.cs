@@ -46,7 +46,7 @@ public static class SettingDefinitions
 
     public static readonly IReadOnlyList<SettingDefinition> All = new[]
     {
-        new SettingDefinition(ConnectionMode, "relay",
+        new SettingDefinition(ConnectionMode, "sip",
             "sip = subscribe to the extension's busy-lamp (BLF) state over SIP; no API or relay, call state only. relay = ask the central busylight relay. direct = this PC calls the 3CX API itself."),
         new SettingDefinition(SipServer, "",
             "sip mode: PBX host name, optionally with a port, for example mycompany.3cx.us or mycompany.3cx.us:5061. Default port is 5060 (tcp) or 5061 (tls)."),
@@ -86,7 +86,7 @@ public static class SettingDefinitions
             "Light driver: luxafor_usb, kuando_usb, blynclight_usb, blink1_usb, http_webhook, or none (tray icon only)."),
         new SettingDefinition(BrightnessPercent, "100",
             "Light brightness, 1 to 100."),
-        new SettingDefinition(LightScheme, "full",
+        new SettingDefinition(LightScheme, "simple",
             "full = a color for each state (ringing, on a call, away, available). simple = color_on_call while on a call, off the rest of the time."),
         new SettingDefinition(ColorRinging, "0000FF",
             "Color while the extension is ringing. RRGGBB hex, or off."),

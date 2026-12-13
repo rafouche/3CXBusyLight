@@ -29,7 +29,8 @@ public sealed class ConfigTests : IDisposable
 
         var settings = AppSettings.Load(store);
         Assert.False(settings.IsConfigured);
-        Assert.Equal("relay", settings.ConnectionMode);
+        Assert.Equal("sip", settings.ConnectionMode);
+        Assert.Equal("simple", settings.LightScheme);
         Assert.Equal(1.5, settings.PollIntervalSec);
         Assert.Equal("luxafor_usb", settings.DriverType);
         Assert.All(SettingDefinitions.All, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));
@@ -72,7 +73,7 @@ public sealed class ConfigTests : IDisposable
     [Fact]
     public void Spec_colour_mapping_and_available_off_option()
     {
-        var settings = new AppSettings { BrightnessPercent = 100 };
+        var settings = new AppSettings { BrightnessPercent = 100, LightScheme = "full" };
         Assert.Equal(new LightCommand(LightState.Ringing, new RgbColor(0, 0, 255), LightEffect.Blink), settings.CommandFor(LightState.Ringing));
         Assert.Equal(new LightCommand(LightState.OnCall, new RgbColor(255, 0, 0), LightEffect.Solid), settings.CommandFor(LightState.OnCall));
         Assert.Equal(LightEffect.Solid, settings.CommandFor(LightState.Away).Effect);
