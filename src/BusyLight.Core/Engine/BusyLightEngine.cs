@@ -96,7 +96,12 @@ public sealed class BusyLightEngine : IAsyncDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
-        var via = _settings.ConnectionMode == "relay" ? $"relay {_settings.RelayBaseUri}" : $"PBX {_settings.PbxBaseUri}";
+        var via = _settings.ConnectionMode switch
+        {
+            "relay" => $"relay {_settings.RelayBaseUri}",
+            "sip" => $"SIP BLF on {_settings.SipServer} ({_settings.SipTransport})",
+            _ => $"PBX {_settings.PbxBaseUri}",
+        };
         _log.Info($"Monitoring extension {_settings.ExtensionNumber} via {via}; light: {_driver.DisplayName}.");
         var failures = 0;
         string? profile = null;
@@ -204,6 +209,10 @@ public sealed class BusyLightEngine : IAsyncDisposable
         }
         catch { /* best effort */ }
         await _driver.DisposeAsync().ConfigureAwait(false);
+        if (_pbx is IAsyncDisposable disposable)
+        {
+            try { await disposable.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+        }
         _cts.Dispose();
     }
 }

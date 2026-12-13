@@ -12,6 +12,11 @@ public static class SettingDefinitions
     public const string ConnectionMode = "connection_mode";
     public const string RelayUrl = "relay_url";
     public const string RelayKey = "relay_key";
+    public const string SipServer = "sip_server";
+    public const string SipTransport = "sip_transport";
+    public const string SipAuthId = "sip_auth_id";
+    public const string SipPassword = "sip_password";
+    public const string SipFromExtension = "sip_from_extension";
     public const string PbxUrl = "pbx_url";
     public const string ClientId = "client_id";
     public const string ClientKey = "client_secret";
@@ -24,6 +29,7 @@ public static class SettingDefinitions
     public const string DeviceModel = "device_model";
     public const string DriverType = "driver_type";
     public const string BrightnessPercent = "brightness_percent";
+    public const string LightScheme = "light_scheme";
     public const string ColorRinging = "color_ringing";
     public const string RingingBlink = "ringing_blink";
     public const string ColorOnCall = "color_on_call";
@@ -41,7 +47,17 @@ public static class SettingDefinitions
     public static readonly IReadOnlyList<SettingDefinition> All = new[]
     {
         new SettingDefinition(ConnectionMode, "relay",
-            "relay = ask the central busylight relay (recommended; no PBX credentials on this PC). direct = this PC talks to the 3CX PBX itself."),
+            "sip = subscribe to the extension's busy-lamp (BLF) state over SIP; no API or relay, call state only. relay = ask the central busylight relay. direct = this PC calls the 3CX API itself."),
+        new SettingDefinition(SipServer, "",
+            "sip mode: PBX host name, optionally with a port, for example mycompany.3cx.us or mycompany.3cx.us:5061. Default port is 5060 (tcp) or 5061 (tls)."),
+        new SettingDefinition(SipTransport, "tcp",
+            "sip mode: tcp or tls."),
+        new SettingDefinition(SipAuthId, "",
+            "sip mode: the extension's SIP Authentication ID (3CX Admin Console > Users > the user > IP Phone / phone provisioning). Not the extension number."),
+        new SettingDefinition(SipPassword, "",
+            "sip mode: the extension's SIP authentication password. Stored encrypted for the current Windows user (DPAPI).", IsSensitive: true),
+        new SettingDefinition(SipFromExtension, "",
+            "sip mode: extension the SIP credentials belong to, if different from extension_number (a shared monitoring extension). Blank = same extension."),
         new SettingDefinition(RelayUrl, "",
             "relay mode: address of the busylight relay, for example https://busylight-relay.example.workers.dev"),
         new SettingDefinition(RelayKey, "",
@@ -70,6 +86,8 @@ public static class SettingDefinitions
             "Light driver: luxafor_usb, kuando_usb, blynclight_usb, blink1_usb, http_webhook, or none (tray icon only)."),
         new SettingDefinition(BrightnessPercent, "100",
             "Light brightness, 1 to 100."),
+        new SettingDefinition(LightScheme, "full",
+            "full = a color for each state (ringing, on a call, away, available). simple = color_on_call while on a call, off the rest of the time."),
         new SettingDefinition(ColorRinging, "0000FF",
             "Color while the extension is ringing. RRGGBB hex, or off."),
         new SettingDefinition(RingingBlink, "true",

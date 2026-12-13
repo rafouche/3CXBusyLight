@@ -4,6 +4,7 @@ using BusyLight.Core.Config;
 using BusyLight.Core.Drivers;
 using BusyLight.Core.Logging;
 using BusyLight.Core.Pbx;
+using BusyLight.Core.Sip;
 using K = BusyLight.Core.Config.SettingDefinitions;
 
 namespace BusyLight.App;
@@ -28,6 +29,11 @@ internal sealed class SettingsForm : Form
     private readonly TextBox _clientId = new();
     private readonly TextBox _clientKey = new() { UseSystemPasswordChar = true };
     private readonly TextBox _extension = new();
+    private readonly TextBox _sipServer = new();
+    private readonly ComboBox _sipTransport = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly TextBox _sipAuthId = new();
+    private readonly TextBox _sipPassword = new() { UseSystemPasswordChar = true };
+    private readonly TextBox _sipFromExtension = new();
     private readonly NumericUpDown _pollInterval = new() { Minimum = 0.5m, Maximum = 60, DecimalPlaces = 1, Increment = 0.5m };
     private readonly Button _testConnection = new() { Text = "Test Connection", AutoSize = true };
     private readonly Label _connectionResult = new() { AutoSize = true, MaximumSize = new Size(430, 0) };
@@ -36,6 +42,7 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox _model = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _modelNotes = new() { AutoSize = true, MaximumSize = new Size(430, 0), ForeColor = SystemColors.GrayText };
     private readonly NumericUpDown _brightness = new() { Minimum = 1, Maximum = 100 };
+    private readonly ComboBox _scheme = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _offWhenAvailable = new() { Text = "Keep the light off when Available", AutoSize = true };
     private readonly TextBox _webhookHost = new();
     private readonly TextBox _webhookUserId = new();
@@ -80,7 +87,7 @@ internal sealed class SettingsForm : Form
         ShowInTaskbar = true;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(500, 620);
+        ClientSize = new Size(500, 690);
 
         var tabs = new TabControl { Dock = DockStyle.Fill };
         tabs.TabPages.Add(BuildPbxTab());
@@ -135,12 +142,20 @@ internal sealed class SettingsForm : Form
         table.SetColumnSpan(control, 2);
     }
 
-    private bool RelayMode => _mode.SelectedIndex != 1;
+    private static readonly string[] Modes = { "relay", "direct", "sip" };
+    private string Mode => Modes[Math.Clamp(_mode.SelectedIndex, 0, Modes.Length - 1)];
+    private bool SimpleScheme => _scheme.SelectedIndex == 1;
 
     private TabPage BuildPbxTab()
     {
         var table = NewTable();
-        _mode.Items.AddRange(new object[] { "Busylight relay (recommended)", "Direct to the 3CX PBX" });
+        _mode.Items.AddRange(new object[]
+        {
+            "Busylight relay (3CX API through a central server)",
+            "Direct to the 3CX API",
+            "SIP busy lamp (BLF) - no API, call state only",
+        });
+        _sipTransport.Items.AddRange(new object[] { "tcp", "tls" });
         AddRow(table, "Connect through", _mode);
         AddRow(table, "Extension number", _extension);
 
@@ -161,23 +176,48 @@ internal sealed class SettingsForm : Form
         AddRow(table, "Client ID", _clientId);
         AddRow(table, "API key", _clientKey);
         AddRow(table, "Poll interval (sec)", _pollInterval);
+
+        AddWide(table, new Label
+        {
+            AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(3, 12, 3, 3), ForeColor = SystemColors.GrayText,
+            Text = "SIP: watches the extension's busy lamp with the extension's own SIP credentials. " +
+                   "Shows on a call / not on a call only (no DND or Away).",
+        });
+        AddRow(table, "SIP server", _sipServer);
+        AddRow(table, "Transport", _sipTransport);
+        AddRow(table, "SIP auth ID", _sipAuthId);
+        AddRow(table, "SIP password", _sipPassword);
+        AddRow(table, "Credentials ext.", _sipFromExtension);
         AddWide(table, _testConnection);
         AddWide(table, _connectionResult);
         _pbxUrl.PlaceholderText = "https://mycompany.3cx.us";
         _relayUrl.PlaceholderText = "https://busylight-relay.example.workers.dev";
+        _sipServer.PlaceholderText = "mycompany.3cx.us";
+        _sipAuthId.PlaceholderText = "authentication ID, not the extension number";
+        _sipFromExtension.PlaceholderText = "blank = same extension";
         _testConnection.Click += async (_, _) => await TestConnectionAsync();
-        _mode.SelectedIndexChanged += (_, _) => OnModeChanged();
+        _mode.SelectedIndexChanged += (_, _) =>
+        {
+            OnModeChanged();
+            // SIP only knows on a call / not on a call, so red-or-off is the natural choice there.
+            if (_loadingValues) return;
+            if (Mode == "sip") _scheme.SelectedIndex = 1;
+        };
 
-        var page = new TabPage("Connection");
+        var page = new TabPage("Connection") { AutoScroll = true };
         page.Controls.Add(table);
         return page;
     }
 
     private void OnModeChanged()
     {
-        _relayUrl.Enabled = _relayKey.Enabled = RelayMode;
-        _pbxUrl.Enabled = _clientId.Enabled = _clientKey.Enabled = _pollInterval.Enabled = !RelayMode;
-        _callSource.Enabled = _useWebSocket.Enabled = _presenceInterval.Enabled = !RelayMode;
+        var mode = Mode;
+        _relayUrl.Enabled = _relayKey.Enabled = mode == "relay";
+        _pbxUrl.Enabled = _clientId.Enabled = _clientKey.Enabled = _pollInterval.Enabled = mode == "direct";
+        _callSource.Enabled = _useWebSocket.Enabled = _presenceInterval.Enabled = mode == "direct";
+        _sipServer.Enabled = _sipTransport.Enabled = _sipAuthId.Enabled = _sipPassword.Enabled =
+            _sipFromExtension.Enabled = mode == "sip";
+        _availableProfiles.Enabled = mode != "sip";
     }
 
     private TabPage BuildLightTab()
@@ -186,7 +226,14 @@ internal sealed class SettingsForm : Form
         AddRow(table, "Busy light", _model);
         AddWide(table, _modelNotes);
         AddRow(table, "Brightness (%)", _brightness);
+        _scheme.Items.AddRange(new object[]
+        {
+            "Full: ringing, on a call, away, available",
+            "Simple: lit while on a call, otherwise off",
+        });
+        AddRow(table, "Colors", _scheme);
         AddWide(table, _offWhenAvailable);
+        _scheme.SelectedIndexChanged += (_, _) => OnSchemeChanged();
 
         var webhook = NewTable();
         AddRow(webhook, "Light IP / host", _webhookHost);
@@ -214,6 +261,15 @@ internal sealed class SettingsForm : Form
         page.Controls.Add(table);
         return page;
     }
+
+    private void OnSchemeChanged()
+    {
+        var full = !SimpleScheme;
+        _offWhenAvailable.Enabled = full;
+        _colorRinging.Enabled = _ringingBlink.Enabled = _colorAway.Enabled = _colorAvailable.Enabled = full;
+    }
+
+    private bool _loadingValues;
 
     private TabPage BuildAdvancedTab()
     {
@@ -258,6 +314,12 @@ internal sealed class SettingsForm : Form
 
     private void LoadValues()
     {
+        _loadingValues = true;
+        _sipServer.Text = _loaded.SipServer;
+        _sipTransport.SelectedItem = _loaded.SipTransport == "tls" ? "tls" : "tcp";
+        _sipAuthId.Text = _loaded.SipAuthId;
+        _sipPassword.PlaceholderText = _loaded.SipPassword.Length > 0 ? KeepStoredKey : "SIP authentication password";
+        _sipFromExtension.Text = _loaded.SipFromExtension;
         _relayUrl.Text = _loaded.RelayUrl;
         _relayKey.PlaceholderText = _loaded.RelayKey.Length > 0 ? KeepStoredKey : "from the password manager";
         _pbxUrl.Text = _loaded.PbxUrl;
@@ -288,8 +350,11 @@ internal sealed class SettingsForm : Form
         _colorUnknown.Text = ColorText(_loaded.ColorUnknown);
         _blinkInterval.Value = _loaded.BlinkIntervalMs;
         _logLevel.SelectedItem = _loaded.LogLevel is "debug" or "warn" or "error" ? _loaded.LogLevel : "info";
-        _mode.SelectedIndex = _loaded.ConnectionMode == "direct" ? 1 : 0;
+        _mode.SelectedIndex = Math.Max(0, Array.IndexOf(Modes, _loaded.ConnectionMode));
         OnModeChanged();
+        _scheme.SelectedIndex = _loaded.LightScheme == "simple" ? 1 : 0;
+        OnSchemeChanged();
+        _loadingValues = false;
         _autoStart.Checked = AutoStart.IsEnabled || _loaded.Validate().Count > 0; // default on for a new install
 
         _offWhenAvailable.CheckedChanged += (_, _) =>
@@ -313,7 +378,13 @@ internal sealed class SettingsForm : Form
     {
         var s = new AppSettings
         {
-            ConnectionMode = RelayMode ? "relay" : "direct",
+            ConnectionMode = Mode,
+            LightScheme = SimpleScheme ? "simple" : "full",
+            SipServer = _sipServer.Text.Trim(),
+            SipTransport = _sipTransport.SelectedItem as string ?? "tcp",
+            SipAuthId = _sipAuthId.Text.Trim(),
+            SipPassword = _sipPassword.Text.Length > 0 ? _sipPassword.Text : _loaded.SipPassword,
+            SipFromExtension = _sipFromExtension.Text.Trim(),
             RelayUrl = _relayUrl.Text.Trim(),
             RelayKey = _relayKey.Text.Length > 0 ? _relayKey.Text.Trim() : _loaded.RelayKey,
             PbxUrl = _pbxUrl.Text.Trim(),
@@ -383,6 +454,12 @@ internal sealed class SettingsForm : Form
         {
             string N(double value) => value.ToString(CultureInfo.InvariantCulture);
             _store.Set(K.ConnectionMode, s.ConnectionMode);
+            _store.Set(K.LightScheme, s.LightScheme);
+            _store.Set(K.SipServer, s.SipServer);
+            _store.Set(K.SipTransport, s.SipTransport);
+            _store.Set(K.SipAuthId, s.SipAuthId);
+            if (_sipPassword.Text.Length > 0) _store.Set(K.SipPassword, _sipPassword.Text);
+            _store.Set(K.SipFromExtension, s.SipFromExtension);
             _store.Set(K.RelayUrl, s.RelayUrl);
             if (_relayKey.Text.Length > 0) _store.Set(K.RelayKey, _relayKey.Text.Trim());
             _store.Set(K.PbxUrl, s.PbxUrl);
@@ -434,6 +511,16 @@ internal sealed class SettingsForm : Form
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            if (s.ConnectionMode == "sip")
+            {
+                await using var sip = new SipBlfMonitor(s.ToSipOptions(), _log);
+                var state = await sip.GetSnapshotAsync(timeout.Token);
+                _connectionResult.ForeColor = Color.DarkGreen;
+                _connectionResult.Text =
+                    $"Subscribed to extension {s.ExtensionNumber} over SIP ({s.SipTransport.ToUpperInvariant()}). " +
+                    $"Right now: {(state.Activity == CallActivity.None ? "not on a call" : state.Activity.ToString())}.";
+                return;
+            }
             if (s.ConnectionMode == "relay")
             {
                 var relay = new RelayClient(_relayHttp, s.RelayBaseUri!, s.RelayKey, s.ExtensionNumber);
@@ -485,7 +572,11 @@ internal sealed class SettingsForm : Form
             }
 
             await using var driver = DriverCatalog.Create(s, _log, _lightHttp);
-            foreach (var state in new[] { LightState.Ringing, LightState.OnCall, LightState.Away, LightState.Available })
+            var simple = s.LightScheme == "simple";
+            var states = simple
+                ? new[] { LightState.OnCall }
+                : new[] { LightState.Ringing, LightState.OnCall, LightState.Away, LightState.Available };
+            foreach (var state in states)
             {
                 var command = s.CommandFor(state);
                 if (command.Effect == LightEffect.Off) command = new LightCommand(state, new RgbColor(0, 255, 0), LightEffect.Solid);
@@ -504,7 +595,8 @@ internal sealed class SettingsForm : Form
             {
                 _lightResult.ForeColor = Color.DarkGreen;
                 _lightResult.Text += (_lightResult.Text.Length > 0 ? " " : "") +
-                    "Test sent: blue blink, red, amber, green. If the light did not change, check the model selection.";
+                    (simple ? "Test sent: on-a-call color, then off." : "Test sent: blue blink, red, amber, green.") +
+                    " If the light did not change, check the model selection.";
             }
         }
         finally

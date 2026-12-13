@@ -32,8 +32,30 @@
     Extension number to watch. Env: busylightExtension
 
 .PARAMETER ConnectionMode
-    relay (default for new installs) or direct. Only needed to switch an existing install, or
-    for direct mode. Env: busylightConnectionMode
+    sip, relay (default for new installs) or direct. Env: busylightConnectionMode
+
+.PARAMETER SipServer
+    SIP mode only. PBX host name, optionally host:port. For example mycompany.3cx.us
+    Env: busylightSipServer
+
+.PARAMETER SipTransport
+    SIP mode only. tcp (default, port 5060) or tls (port 5061). Env: busylightSipTransport
+
+.PARAMETER SipAuthId
+    SIP mode only. The extension's SIP authentication ID (not the extension number).
+    Env: busylightSipAuthId
+
+.PARAMETER SipPassword
+    SIP mode only. The extension's SIP authentication password. Env: busylightSipPassword.
+    Pass it from a secure NinjaOne script variable; do not save it in this file.
+
+.PARAMETER SipFromExtension
+    SIP mode only. Extension the SIP credentials belong to, when it is not the extension
+    being watched. Blank = same extension. Env: busylightSipFromExtension
+
+.PARAMETER LightScheme
+    full (a color per state) or simple (lit while on a call, otherwise off).
+    Env: busylightLightScheme
 
 .PARAMETER PbxUrl
     Direct mode only. For example https://mycompany.3cx.us  Env: busylightPbxUrl
@@ -68,6 +90,9 @@
     .\Install-3CXBusyLight.ps1 -ConnectionMode direct -PbxUrl https://mycompany.3cx.us -ClientId busylight105 -ApiKey '<key>' -Extension 105
 
 .EXAMPLE
+    .\Install-3CXBusyLight.ps1 -ConnectionMode sip -SipServer mycompany.3cx.us -SipAuthId '<auth id>' -SipPassword '<password>' -Extension 105 -LightScheme simple -DeviceModel luxafor_flag
+
+.EXAMPLE
     .\Install-3CXBusyLight.ps1 -Uninstall
 
 .NOTES
@@ -85,8 +110,16 @@ param(
     [string]$RelayUrl,
     [string]$RelayKey,
     [string]$Extension,
-    [ValidateSet('', 'relay', 'direct')]
+    [ValidateSet('', 'sip', 'relay', 'direct')]
     [string]$ConnectionMode,
+    [string]$SipServer,
+    [ValidateSet('', 'tcp', 'tls')]
+    [string]$SipTransport,
+    [string]$SipAuthId,
+    [string]$SipPassword,
+    [string]$SipFromExtension,
+    [ValidateSet('', 'full', 'simple')]
+    [string]$LightScheme,
     [string]$PbxUrl,
     [string]$ClientId,
     [string]$ApiKey,
@@ -119,6 +152,12 @@ $SourcePath  = Resolve-Setting $SourcePath  'busylightSourcePath' (Join-Path $sc
 $RelayUrl    = Resolve-Setting $RelayUrl    'busylightRelayUrl'
 $RelayKey    = Resolve-Setting $RelayKey    'busylightRelayKey'
 $ConnectionMode = Resolve-Setting $ConnectionMode 'busylightConnectionMode'
+$SipServer   = Resolve-Setting $SipServer   'busylightSipServer'
+$SipTransport = Resolve-Setting $SipTransport 'busylightSipTransport'
+$SipAuthId   = Resolve-Setting $SipAuthId   'busylightSipAuthId'
+$SipPassword = Resolve-Setting $SipPassword 'busylightSipPassword'
+$SipFromExtension = Resolve-Setting $SipFromExtension 'busylightSipFromExtension'
+$LightScheme = Resolve-Setting $LightScheme 'busylightLightScheme'
 $PbxUrl      = Resolve-Setting $PbxUrl      'busylightPbxUrl'
 $ClientId    = Resolve-Setting $ClientId    'busylightClientId'
 $ApiKey      = Resolve-Setting $ApiKey      'busylightApiKey'
@@ -185,6 +224,12 @@ try {
         connection_mode  = $ConnectionMode
         relay_url        = $RelayUrl
         relay_key        = $RelayKey
+        sip_server       = $SipServer
+        sip_transport    = $SipTransport
+        sip_auth_id      = $SipAuthId
+        sip_password     = $SipPassword
+        sip_from_extension = $SipFromExtension
+        light_scheme     = $LightScheme
         pbx_url          = $PbxUrl
         client_id        = $ClientId
         client_secret    = $ApiKey

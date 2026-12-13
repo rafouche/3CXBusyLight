@@ -5,6 +5,7 @@ using BusyLight.Core.Drivers;
 using BusyLight.Core.Engine;
 using BusyLight.Core.Logging;
 using BusyLight.Core.Pbx;
+using BusyLight.Core.Sip;
 using Microsoft.Win32;
 
 namespace BusyLight.App;
@@ -118,7 +119,11 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         IPbxMonitor client;
-        if (_settings.ConnectionMode == "relay")
+        if (_settings.ConnectionMode == "sip")
+        {
+            client = new SipBlfMonitor(_settings.ToSipOptions(), _log);
+        }
+        else if (_settings.ConnectionMode == "relay")
         {
             client = new RelayClient(_relayHttp, _settings.RelayBaseUri!, _settings.RelayKey, _settings.ExtensionNumber);
         }

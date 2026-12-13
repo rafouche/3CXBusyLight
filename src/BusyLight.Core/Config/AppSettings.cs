@@ -6,8 +6,15 @@ namespace BusyLight.Core.Config;
 /// <summary>Typed, validated snapshot of the settings table.</summary>
 public sealed class AppSettings
 {
-    /// <summary>relay or direct.</summary>
+    /// <summary>sip, relay or direct.</summary>
     public string ConnectionMode { get; set; } = "relay";
+    /// <summary>full or simple (on a call = color, anything else = off).</summary>
+    public string LightScheme { get; set; } = "full";
+    public string SipServer { get; set; } = "";
+    public string SipTransport { get; set; } = "tcp";
+    public string SipAuthId { get; set; } = "";
+    public string SipPassword { get; set; } = "";
+    public string SipFromExtension { get; set; } = "";
     public string RelayUrl { get; set; } = "";
     public string RelayKey { get; set; } = "";
     public string PbxUrl { get; set; } = "";
@@ -68,10 +75,35 @@ public sealed class AppSettings
         }
     }
 
+    /// <summary>sip_server split into host and port (default 5060 for tcp, 5061 for tls). Null when not valid.</summary>
+    public (string Host, int Port)? SipEndpoint
+    {
+        get
+        {
+            var text = SipServer.Trim();
+            if (text.StartsWith("sip:", StringComparison.OrdinalIgnoreCase)) text = text[4..];
+            if (text.Length == 0 || text.Contains('/') || text.Contains(' ') || text.Contains('@')) return null;
+            var port = SipTransport == "tls" ? 5061 : 5060;
+            var colon = text.LastIndexOf(':');
+            if (colon > 0)
+            {
+                if (!int.TryParse(text[(colon + 1)..], out port) || port is < 1 or > 65535) return null;
+                text = text[..colon];
+            }
+            return Uri.CheckHostName(text) == UriHostNameType.Unknown ? null : (text, port);
+        }
+    }
+
     public static AppSettings Load(ConfigStore store)
     {
         var s = new AppSettings
         {
+            LightScheme = store.Get(SettingDefinitions.LightScheme).Trim().ToLowerInvariant() == "simple" ? "simple" : "full",
+            SipServer = store.Get(SettingDefinitions.SipServer).Trim(),
+            SipTransport = store.Get(SettingDefinitions.SipTransport).Trim().ToLowerInvariant(),
+            SipAuthId = store.Get(SettingDefinitions.SipAuthId).Trim(),
+            SipPassword = store.Get(SettingDefinitions.SipPassword),
+            SipFromExtension = store.Get(SettingDefinitions.SipFromExtension).Trim(),
             ConnectionMode = store.Get(SettingDefinitions.ConnectionMode).Trim().ToLowerInvariant(),
             RelayUrl = store.Get(SettingDefinitions.RelayUrl).Trim(),
             RelayKey = store.Get(SettingDefinitions.RelayKey).Trim(),
@@ -129,14 +161,31 @@ public sealed class AppSettings
             if (CallSource is not ("auto" or "callcontrol" or "xapi"))
                 problems.Add("call_source must be auto, callcontrol or xapi.");
         }
+        else if (ConnectionMode == "sip")
+        {
+            if (SipEndpoint == null) problems.Add("SIP server is missing or not a valid host name.");
+            if (SipTransport is not ("tcp" or "tls")) problems.Add("sip_transport must be tcp or tls.");
+            if (SipAuthId.Length == 0) problems.Add("SIP authentication ID is missing.");
+            if (SipPassword.Length == 0) problems.Add("SIP password is missing.");
+            if (SipFromExtension.Length > 0 && !SipFromExtension.All(char.IsAsciiDigit))
+                problems.Add("SIP credentials extension must be numeric.");
+        }
         else
         {
-            problems.Add("connection_mode must be relay or direct.");
+            problems.Add("connection_mode must be sip, relay or direct.");
         }
         return problems;
     }
 
     public bool IsConfigured => Validate().Count == 0;
+
+    /// <summary>Options for sip mode. Call only after Validate() passes.</summary>
+    public Sip.SipOptions ToSipOptions()
+    {
+        var (host, port) = SipEndpoint!.Value;
+        return new Sip.SipOptions(host, port, SipTransport == "tls", ExtensionNumber,
+            SipFromExtension.Length > 0 ? SipFromExtension : ExtensionNumber, SipAuthId, SipPassword);
+    }
 
     /// <summary>The light command for a state, with brightness applied.</summary>
     public LightCommand CommandFor(LightState state)
@@ -149,6 +198,9 @@ public sealed class AppSettings
             LightState.Available => (ColorAvailable, false),
             _ => (ColorUnknown, false),
         };
+        // Simple scheme: lit only while on a call. Ringing, away and available are all dark.
+        if (LightScheme == "simple" && state is LightState.Ringing or LightState.Away or LightState.Available)
+            return LightCommand.Off(state);
         if (color.IsOff) return LightCommand.Off(state);
         return new LightCommand(state, color.Scale(BrightnessPercent), blink ? LightEffect.Blink : LightEffect.Solid);
     }

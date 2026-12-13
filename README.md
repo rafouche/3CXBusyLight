@@ -18,8 +18,18 @@ Desk PC: 3CXBusyLight.exe  --(HTTPS, relay key)-->  busylight-relay (Cloudflare)
         +--> USB or network busy light
 ```
 
-The app can also talk to 3CX directly with no relay ("direct" mode, section 3b), which is fine for a
-single desk or a trial. Relay mode is the standard.
+The app has three ways to learn the extension's state (`connection_mode`):
+
+| Mode | Needs | Shows | Section |
+|---|---|---|---|
+| `sip` | The extension's SIP credentials. No API licence, no relay, no server. | On a call / not on a call | 3c |
+| `relay` | 3CX API licence + the Cloudflare relay | Ringing, on a call, DND/Away, available | 3a |
+| `direct` | 3CX API licence, one API client per desk | Same as relay | 3b |
+
+**SIP mode is the simplest:** the desk opens one SIP connection to the PBX and subscribes to its own
+extension's busy lamp (BLF), exactly as a desk phone's BLF key does. Pair it with the **Simple** color
+scheme for "red while on a call, otherwise off". It is new and has **not yet been proven against a live
+3CX system** - run the pilot in section 3c before rolling it out.
 
 | Extension state | Light |
 |---|---|
@@ -30,6 +40,9 @@ single desk or a trial. Relay mode is the standard.
 | PBX unreachable | Off (tray icon turns gray) |
 
 A live call always wins over the status profile, and a connected call wins over a second call ringing.
+
+With the **Simple** color scheme (`light_scheme = simple`) there are only two states: solid red while on
+a call (talking or dialing), off the rest of the time, including while ringing.
 
 ---
 
@@ -76,6 +89,10 @@ Device Manager and it is a one-line addition in `UsbDrivers.cs`.
 
 Order: (1) 3CX API client, (2) relay tenant + secrets, (3) verify the relay, (4) install desks.
 
+**SIP mode** needs none of items 1-3. It needs instead: SIP credentials for the extension (section 3c),
+and the desk PC must reach the PBX on TCP 5060 (or TLS 5061). Order: (1) create the SIP credentials in
+3CX, (2) pilot one desk, (3) install the rest.
+
 ---
 
 ## 3. Connect to 3CX
@@ -113,6 +130,60 @@ What the app does with this access: `POST /connect/token`, then **GET only** on
 `/xapi/v1/Users`, `/callcontrol/{ext}/participants` (or `/xapi/v1/ActiveCalls` as fallback) and the
 `/callcontrol/ws` WebSocket. It never changes anything on the PBX.
 
+### 3c. SIP mode (no API, no relay)
+
+How it works: the app sends a SIP `SUBSCRIBE` for the extension's dialog state (the same BLF mechanism
+desk phones use) and the PBX pushes a `NOTIFY` whenever a call starts or ends. The app does **not
+register**, so it is not another phone on the extension: it never rings, cannot be called, and does not
+show up as a registered device.
+
+**Status: built and tested against a simulated PBX only.** Pilot it on one desk before promising it to a
+client. The pilot answers the open questions listed at the end of this section.
+
+1. Sign in to the 3CX **Admin Console** > **Users** > open the user > **IP Phone** tab.
+2. Add a phone manually (**Configure a phone** / generic SIP phone). 3CX v20 generates SIP credentials
+   **per phone entry**, not per user, and shows an **Authentication ID** and **Password** in the pop-up.
+   Copy both to the password manager under the client. (This screen changed between v20 updates. If the
+   console does not show the credentials, stop and ask a senior engineer. From v20 Update 10 the 4SC
+   Free and SMB editions cannot add IP phones at all, so SIP mode is not available there.)
+3. If the desk PC is **not on the same LAN as the PBX** (hosted 3CX, remote worker): on the user's
+   **Options** tab make sure remote non-tunnel SIP is not blocked for this user, and confirm the PBX
+   firewall allows SIP TCP 5060 (or TLS 5061) from the client's public IP.
+4. On the desk, open **Settings...** > **Connection**:
+   - **Connect through:** `SIP busy lamp (BLF)`
+   - **Extension number:** the user's extension
+   - **SIP server:** the PBX FQDN, for example `mycompany.3cx.us`
+   - **Transport:** `tcp`, or `tls` if the PBX has a valid certificate and 5061 is open
+   - **SIP auth ID / SIP password:** from step 2
+   - **Credentials ext.:** leave blank
+5. On the **Busy Light** tab set **Colors** to `Simple` (selected automatically when you pick SIP).
+6. Click **Test Connection**. Expected: `Subscribed to extension 105 over SIP (TCP). Right now: not on a call.`
+7. **Save.**
+
+**Do not guess the password.** 3CX blacklists an IP address after repeated failed SIP logins, which
+would take every phone at that site offline. The app protects against this: after a rejected login it
+waits 5 minutes before trying again. If Test Connection says the credentials were rejected, fix them
+before clicking it again, and check **Admin Console > Security > IP Blacklist** if phones at the site
+stop registering.
+
+Pilot checklist (the things not yet confirmed on a real 3CX):
+
+| Check | Pass |
+|---|---|
+| Test Connection succeeds without the app registering | "Subscribed to extension..." and no new device under the user's registered phones |
+| Call answered on the desk phone | Red within 1 second, off at hang-up |
+| Call answered on the **3CX mobile app** with the PC's softphone closed | Same |
+| Outbound call | Red from dialing |
+| Leave it running over lunch, then make a call | Still works (subscription renewals and NAT keep-alive) |
+| Sleep the PC, wake it | Light is correct again within about 10 seconds |
+
+If the first check fails with `SIP 403` or `SIP 489`, the PBX will not accept a subscription from a
+client that has not registered. Send the log (`log_level = debug`) to the developer; the fix is to add
+a registration step, which would be done with a dedicated low-privilege extension.
+
+Rollback: switch **Connect through** back to relay or direct, and delete the phone entry created in
+step 2 (that also revokes the SIP password).
+
 ---
 
 ## 4. Install
@@ -144,10 +215,19 @@ It must not run as SYSTEM: the API key is encrypted for the user's Windows accou
     -RelayKey '<key from password manager>' -Extension 105 -DeviceModel luxafor_flag
 ```
 
+SIP mode:
+
+```powershell
+.\Install-3CXBusyLight.ps1 -ConnectionMode sip -SipServer mycompany.3cx.us -SipAuthId '<auth id>' `
+    -SipPassword '<password from password manager>' -Extension 105 -LightScheme simple -DeviceModel luxafor_flag
+```
+
 Each value resolves as: CLI parameter, then NinjaOne script variable (`busylightRelayUrl`,
 `busylightRelayKey`, `busylightExtension`, `busylightDeviceModel`, `busylightWebhookHost`,
 `busylightSourcePath`; for direct mode `busylightConnectionMode`, `busylightPbxUrl`,
-`busylightClientId`, `busylightApiKey`), then default. Blank values are left unchanged, so
+`busylightClientId`, `busylightApiKey`; for SIP mode `busylightSipServer`, `busylightSipTransport`,
+`busylightSipAuthId`, `busylightSipPassword`, `busylightSipFromExtension`; and `busylightLightScheme`),
+then default. Blank values are left unchanged, so
 re-running with only `-SourcePath` upgrades the exe and keeps the configuration.
 
 Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings rejected, `4` copy failed,
@@ -158,6 +238,8 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 - Tray icon is green (or the configured Available color); hover shows `105 (Available)`.
 - Call the extension from a mobile: light blinks blue, then red when answered **on the 3CX mobile app**.
 - Set the user to Do Not Disturb in the 3CX app: amber within about 5 seconds.
+- SIP mode with the Simple scheme: tray icon is dark when idle, red while on a call. Use the pilot
+  checklist in section 3c.
 - `%LOCALAPPDATA%\3CXBusyLight\logs\busylight.log` shows `State: Available -> Ringing` lines.
 
 ### Rollback / uninstall
@@ -196,7 +278,13 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 
 | Key | Default | Meaning |
 |---|---|---|
-| `connection_mode` | `relay` | `relay` or `direct` |
+| `connection_mode` | `relay` | `sip`, `relay` or `direct` |
+| `sip_server` | | SIP mode: PBX host, optionally `host:port`. Default port 5060 (tcp) / 5061 (tls). |
+| `sip_transport` | `tcp` | SIP mode: `tcp` or `tls`. UDP is not supported. |
+| `sip_auth_id` | | SIP mode: SIP authentication ID from section 3c |
+| `sip_password` | | SIP mode: SIP password. Encrypted like `relay_key`. |
+| `sip_from_extension` | | SIP mode: extension the credentials belong to, if not the watched extension. Blank = same. |
+| `light_scheme` | `full` | `full` = a color per state. `simple` = `color_on_call` while on a call, off otherwise. |
 | `relay_url` | | Relay mode: `https://busylight-relay.<account>.workers.dev`. Must be https. |
 | `relay_key` | | Relay mode: the site's relay key. Stored encrypted with Windows DPAPI for the current user; a copied database cannot be decrypted on another PC or account. |
 | `extension_number` | | Extension to watch |
@@ -300,7 +388,7 @@ Project layout:
 Adding a new USB light: subclass `HidBusyLightDriver` in `UsbDrivers.cs` (USB IDs + `BuildReport`), add a
 `case` in `DriverCatalog.Create`, and add a row to `DriverCatalog.Models`.
 
-Tests: `dotnet test` (63 tests) for the app and `npm test` in `relay/` (18 tests). Both sides cover
+Tests: `dotnet test` (76 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
 Available, Ringing, active mobile-app call and DND/Away with mocked 3CX responses, plus the ActiveCalls
 fallback, token refresh, long polling, PBX outage, each USB packet format, USB unplug recovery and the
 webhook presets.
@@ -314,6 +402,10 @@ webhook presets.
 | "The relay rejected the relay key" | Wrong key on the desk, or the tenant's `RELAY_KEY_*` secret was changed. |
 | "Cannot reach the relay" / "did not answer like a busylight relay" | Relay URL typo, or a web filter is blocking it. Open `<relay url>/health` in a browser on that PC. |
 | "The relay cannot reach the phone system right now" | The problem is between the relay and 3CX, not on this PC. Run the verify step in relay/README.md. |
+| SIP: "rejected the SIP authentication ID or password" | Wrong auth ID (it is not the extension number) or password, or the phone entry was deleted. The app waits 5 minutes before retrying on purpose; fix the values first. |
+| SIP: "SIP 403" / "SIP 489" / other SIP status | The PBX refused the subscription. See the end of section 3c. |
+| SIP: cannot connect / no answer in time | TCP 5060 (or 5061 for tls) blocked between the desk and the PBX, remote SIP blocked for the user, or the PC's public IP is on the 3CX IP blacklist. |
+| SIP: light never shows amber/green | Expected. SIP mode knows call state only. Use relay or direct mode for DND/Away. |
 | "3CX rejected the API credentials" | Direct mode: Client ID / API key typo, or the API client was deleted. |
 | "Extension N was not returned by the PBX" | Wrong number, or the API client's role/department cannot see that user. Raise the role one step. |
 | Light never goes red/blue but status changes work | The extension is not in the API client's "additional extensions to monitor" in 3CX. |
@@ -337,14 +429,24 @@ Set `log_level` to `debug` on the Advanced tab for more detail.
   are never written to the log. The app refuses a non-https relay URL.
 - 3CX has no read-only API scope: an API client's power comes from the role you assign. Use the lowest
   role that works, and one dedicated API client for the relay.
-- Passing `-RelayKey` on a command line exposes it briefly to local process listings; in NinjaOne use a
+- **SIP mode puts a calling-capable credential on the desk.** See section 10. Prefer `tls` transport when
+  the desk is not on the PBX's LAN; with `tcp` the digest exchange and call state cross the internet
+  unencrypted (the password itself is never sent, only a hash).
+- Passing `-RelayKey` or `-SipPassword` on a command line exposes it briefly to local process listings; in NinjaOne use a
   secure script variable.
 
-## 10. Why not SIP instead of the API?
+## 10. Choosing between SIP and the API
 
-A SIP client could register and subscribe to the extension's BLF (dialog events), which needs no API
-licence. It was not chosen because: it needs the extension's SIP password on the desk (a credential
-that can place calls, so a toll-fraud risk if leaked); registering as the user adds another ringing
-device to their extension; BLF carries call state only, so the Do Not Disturb / Away status would be
-lost; and remote SIP to a hosted 3CX needs an SBC or tunnel. It remains an option for a client whose
-3CX licence has no API access.
+| | SIP mode | Relay / direct (API) |
+|---|---|---|
+| 3CX licence | Any edition that can add an IP phone | 8SC+ Enterprise / AI Edition |
+| Extra infrastructure | None | Relay: one Cloudflare Worker. Direct: none. |
+| States | On a call / not on a call | Ringing, on a call, DND/Away, available |
+| Credential on the desk | The SIP password of one phone entry. **It can register and place calls as that extension if stolen** (toll-fraud risk). | Relay: a read-only relay key. Direct: an API key. |
+| Network | Desk to PBX on TCP 5060 / TLS 5061 | Desk to HTTPS only |
+| Proven on live 3CX | Not yet (pilot first) | API calls verified read-only; relay not yet deployed |
+
+Mitigations for the SIP credential: it is encrypted with DPAPI for the Windows user, it belongs to its
+own phone entry so deleting that entry revokes it without touching the user's real phones, and on the
+3CX side the extension's outbound rules still apply. For sites where that risk is not acceptable, use
+relay mode.
