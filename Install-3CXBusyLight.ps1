@@ -1,0 +1,204 @@
+<#
+.SYNOPSIS
+    Installs, pre-configures, or removes 3CX Busy Light for the CURRENT user.
+
+.DESCRIPTION
+    Per-user install, no admin rights needed:
+      - copies 3CXBusyLight.exe to %LOCALAPPDATA%\Programs\3CXBusyLight
+      - optionally writes settings (PBX URL, API client, extension, light model)
+      - adds a "start with Windows" entry under HKCU
+      - starts the tray app
+
+    Must run as the person who will use the light, NOT as SYSTEM: the API key is encrypted
+    for that Windows user and the tray icon lives in their session. In NinjaOne set
+    "Run As" to "Current Logged on User".
+
+    Every value resolves in this order: command-line parameter, then NinjaOne script
+    variable (environment variable), then default. Settings that are left blank are not
+    touched, so re-running the script to upgrade the exe keeps the existing configuration.
+
+.PARAMETER SourcePath
+    Full path to 3CXBusyLight.exe. Default: next to this script. Env: busylightSourcePath
+
+.PARAMETER PbxUrl
+    For example https://mycompany.3cx.us  Env: busylightPbxUrl
+
+.PARAMETER ClientId
+    3CX API client ID. Env: busylightClientId
+
+.PARAMETER ApiKey
+    3CX API key (client secret). Env: busylightApiKey. Pass it from a secure NinjaOne
+    script variable; do not save it in this file.
+
+.PARAMETER Extension
+    Extension number to watch. Env: busylightExtension
+
+.PARAMETER DeviceModel
+    Light make/model: luxafor_flag, luxafor_other, kuando_omega, kuando_alpha,
+    embrava_blynclight, blink1, shelly_rgb, wled, luxafor_webhook, custom_http, none.
+    Env: busylightDeviceModel
+
+.PARAMETER WebhookHost
+    IP or host name of a network light (shelly_rgb, wled, custom_http). Env: busylightWebhookHost
+
+.PARAMETER NoAutoStart
+    Do not add the start-with-Windows entry. Env: busylightNoAutoStart = true
+
+.PARAMETER Uninstall
+    Stop the app and remove the program and its start-with-Windows entry. Env: busylightUninstall = true
+
+.PARAMETER RemoveData
+    With -Uninstall: also delete settings and logs in %LOCALAPPDATA%\3CXBusyLight.
+
+.EXAMPLE
+    .\Install-3CXBusyLight.ps1 -PbxUrl https://mycompany.3cx.us -ClientId busylight105 -ApiKey '<key>' -Extension 105 -DeviceModel luxafor_flag
+
+.EXAMPLE
+    .\Install-3CXBusyLight.ps1 -Uninstall
+
+.NOTES
+    Exit codes (for RMM alerting):
+      0  = success
+      1  = unexpected error
+      2  = 3CXBusyLight.exe not found at SourcePath
+      3  = the app rejected a setting (bad value or unknown device model)
+      4  = file copy failed (exe locked or no disk space)
+      10 = running as SYSTEM; re-run as the logged-on user
+#>
+[CmdletBinding()]
+param(
+    [string]$SourcePath,
+    [string]$PbxUrl,
+    [string]$ClientId,
+    [string]$ApiKey,
+    [string]$Extension,
+    [string]$DeviceModel,
+    [string]$WebhookHost,
+    [switch]$NoAutoStart,
+    [switch]$Uninstall,
+    [switch]$RemoveData
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Resolve-Setting {
+    param([string]$CliValue, [string]$EnvName, [string]$Default = '')
+    if (-not [string]::IsNullOrWhiteSpace($CliValue)) { return $CliValue }
+    $envValue = [Environment]::GetEnvironmentVariable($EnvName)
+    if (-not [string]::IsNullOrWhiteSpace($envValue)) { return $envValue }
+    return $Default
+}
+
+function Resolve-Switch {
+    param([bool]$CliValue, [string]$EnvName)
+    if ($CliValue) { return $true }
+    $envValue = [Environment]::GetEnvironmentVariable($EnvName)
+    return ($envValue -match '^(1|true|yes)$')
+}
+
+$scriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SourcePath  = Resolve-Setting $SourcePath  'busylightSourcePath' (Join-Path $scriptDir '3CXBusyLight.exe')
+$PbxUrl      = Resolve-Setting $PbxUrl      'busylightPbxUrl'
+$ClientId    = Resolve-Setting $ClientId    'busylightClientId'
+$ApiKey      = Resolve-Setting $ApiKey      'busylightApiKey'
+$Extension   = Resolve-Setting $Extension   'busylightExtension'
+$DeviceModel = Resolve-Setting $DeviceModel 'busylightDeviceModel'
+$WebhookHost = Resolve-Setting $WebhookHost 'busylightWebhookHost'
+$skipAutoStart = Resolve-Switch $NoAutoStart.IsPresent 'busylightNoAutoStart'
+$doUninstall   = Resolve-Switch $Uninstall.IsPresent   'busylightUninstall'
+$doRemoveData  = Resolve-Switch $RemoveData.IsPresent  'busylightRemoveData'
+
+$installDir = Join-Path $env:LOCALAPPDATA 'Programs\3CXBusyLight'
+$installExe = Join-Path $installDir '3CXBusyLight.exe'
+$dataDir    = Join-Path $env:LOCALAPPDATA '3CXBusyLight'
+$runKey     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$runName    = '3CXBusyLight'
+
+function Stop-BusyLight {
+    # Only stop the copy installed by this script, never an unrelated process.
+    Get-Process -Name '3CXBusyLight' -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -eq $installExe } catch { $false }
+    } | ForEach-Object {
+        Write-Host "Stopping running instance (PID $($_.Id))."
+        $_ | Stop-Process -Force
+        $_ | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+    }
+}
+
+try {
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+        Write-Host 'ERROR: running as SYSTEM. Run this script as the logged-on user (NinjaOne: Run As = Current Logged on User).'
+        exit 10
+    }
+
+    if ($doUninstall) {
+        Stop-BusyLight
+        Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+        if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+        if ($doRemoveData -and (Test-Path $dataDir)) {
+            Remove-Item $dataDir -Recurse -Force
+            Write-Host 'Settings and logs removed.'
+        }
+        Write-Host '3CX Busy Light removed.'
+        exit 0
+    }
+
+    if (-not (Test-Path $SourcePath -PathType Leaf)) {
+        Write-Host "ERROR: 3CXBusyLight.exe not found at $SourcePath"
+        exit 2
+    }
+
+    Stop-BusyLight
+    try {
+        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+        Copy-Item $SourcePath $installExe -Force
+    }
+    catch {
+        Write-Host "ERROR: could not copy the program to $installDir - $($_.Exception.Message)"
+        exit 4
+    }
+    Write-Host "Installed to $installExe"
+
+    # Only values that were supplied are written; everything else keeps its current setting.
+    $settings = [ordered]@{
+        pbx_url          = $PbxUrl
+        client_id        = $ClientId
+        client_secret    = $ApiKey
+        extension_number = $Extension
+        device_model     = $DeviceModel
+        webhook_host     = $WebhookHost
+    }
+    $setArgs = @()
+    foreach ($key in $settings.Keys) {
+        if (-not [string]::IsNullOrWhiteSpace($settings[$key])) {
+            $setArgs += '--set'
+            $setArgs += ('"{0}={1}"' -f $key, $settings[$key])
+        }
+    }
+    if ($setArgs.Count -gt 0) {
+        $proc = Start-Process -FilePath $installExe -ArgumentList $setArgs -Wait -PassThru -WindowStyle Hidden
+        if ($proc.ExitCode -ne 0) {
+            Write-Host "ERROR: the app rejected the settings (exit code $($proc.ExitCode)). See $dataDir\logs."
+            exit 3
+        }
+        $written = ($settings.Keys | Where-Object { -not [string]::IsNullOrWhiteSpace($settings[$_]) }) -join ', '
+        Write-Host "Settings written: $written"
+    }
+
+    if ($skipAutoStart) {
+        Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+    }
+    else {
+        if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+        Set-ItemProperty -Path $runKey -Name $runName -Value ('"{0}"' -f $installExe)
+        Write-Host 'Start with Windows: enabled.'
+    }
+
+    Start-Process -FilePath $installExe
+    Write-Host '3CX Busy Light started. Look for the round icon in the system tray.'
+    exit 0
+}
+catch {
+    Write-Host "ERROR: $($_.Exception.Message)"
+    exit 1
+}
