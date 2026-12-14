@@ -7,6 +7,15 @@ namespace BusyLight.Core.Engine;
 
 public sealed record EngineStatus(LightState State, string? ProfileName, string? Error, string? LightError);
 
+/// <summary>Everything the Connection Status window shows. Health: good, problem or starting.</summary>
+public sealed record ConnectionReport(string Health, string Summary, IReadOnlyList<KeyValuePair<string, string>> Lines)
+{
+    /// <summary>Plain text for pasting into a ticket. Contains no passwords or keys.</summary>
+    public string ToText() =>
+        $"3CX Busy Light connection status - {Summary}{Environment.NewLine}" +
+        string.Join(Environment.NewLine, Lines.Select(l => $"{l.Key}: {l.Value}"));
+}
+
 /// <summary>
 /// The monitoring loop: poll the PBX, map to a light state, drive the light.
 /// Designed to run for weeks unattended: every failure is caught, logged once, retried with backoff,
@@ -34,6 +43,64 @@ public sealed class BusyLightEngine : IAsyncDisposable
     public EngineStatus Status { get; private set; } = new(LightState.Unknown, null, "Starting...", null);
 
     public BusyLightDriver Driver => _driver;
+
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+    private DateTime? _lastGoodUtc;
+    private DateTime? _lastChangeUtc;
+    private string _lastChange = "";
+    private int _failures;
+    private int _changes;
+
+    /// <summary>A snapshot of connection health for the status window. Safe to call from any thread.</summary>
+    public ConnectionReport GetReport()
+    {
+        var status = Status;
+        var now = DateTime.UtcNow;
+        static string At(DateTime? utc, DateTime now) => utc == null ? "never"
+            : $"{utc.Value.ToLocalTime():HH:mm:ss} ({Age(now - utc.Value)} ago)";
+        static string Age(TimeSpan t) => t.TotalSeconds < 90 ? $"{Math.Max(0, (int)t.TotalSeconds)} s" : t.TotalMinutes < 90 ? $"{(int)t.TotalMinutes} min" : $"{t.TotalHours:0.0} h";
+
+        var lastGood = _lastGoodUtc;
+        var health = status.Error != null ? (lastGood == null && now - _startedUtc < TimeSpan.FromSeconds(15) ? "starting" : "problem")
+            : lastGood == null ? "starting" : "good";
+        var stateText = status.State switch
+        {
+            LightState.OnCall => "On a call",
+            LightState.Ringing => "Ringing",
+            LightState.Away => "Away / DND" + (status.ProfileName != null ? $" ({status.ProfileName})" : ""),
+            LightState.Available => _settings.ConnectionMode == "sip" ? "Not on a call" : "Available",
+            _ => "Unknown",
+        };
+        var summary = health switch
+        {
+            "good" => $"Connected. Extension {_settings.ExtensionNumber}: {stateText}.",
+            "starting" => "Connecting...",
+            _ => status.Error ?? "Not connected.",
+        };
+        var mode = _settings.ConnectionMode switch
+        {
+            "sip" => "SIP busy lamp (BLF)",
+            "relay" => $"Busylight relay ({_settings.RelayBaseUri})",
+            _ => $"3CX API, direct ({_settings.PbxBaseUri})",
+        };
+        var lines = new List<KeyValuePair<string, string>>
+        {
+            new("Connection", health == "good" ? "GOOD" : health == "starting" ? "CONNECTING" : "PROBLEM"),
+            new("Extension", _settings.ExtensionNumber),
+            new("Current state", stateText),
+            new("Mode", mode),
+            new("Last confirmed by phone system", At(lastGood, now)),
+            new("Last state change", _lastChangeUtc == null ? "none yet" : $"{_lastChange} at {At(_lastChangeUtc, now)}"),
+            new("State changes seen", _changes.ToString()),
+            new("Failed checks in a row", _failures.ToString()),
+            new("Monitoring since", At(_startedUtc, now)),
+        };
+        if (status.Error != null) lines.Add(new("Problem", status.Error));
+        if (_pbx is IConnectionDetails details) lines.AddRange(details.DescribeConnection());
+        lines.Add(new("Light", _driver.DisplayName + (_driver.LastError != null ? " - PROBLEM: " + _driver.LastError : " - OK")));
+        lines.Add(new("Colors", _settings.LightScheme == "simple" ? "Simple (lit on a call, otherwise off)" : "Full"));
+        return new ConnectionReport(health, summary, lines);
+    }
 
     /// <param name="pushConnected">Returns true while the WebSocket is delivering change events, which lets polling slow down.</param>
     public BusyLightEngine(AppSettings settings, IPbxMonitor pbx, BusyLightDriver driver, ILog log,
@@ -127,6 +194,7 @@ public sealed class BusyLightEngine : IAsyncDisposable
 
                 if (failures > 0) _log.Info("Connection to the PBX restored.");
                 failures = 0;
+                _lastGoodUtc = DateTime.UtcNow;
                 lastLoggedError = null;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -136,6 +204,7 @@ public sealed class BusyLightEngine : IAsyncDisposable
             catch (Exception ex)
             {
                 failures++;
+                _failures = failures;
                 error = ex is TaskCanceledException ? "The PBX did not answer in time." : ex.Message;
                 if (error != lastLoggedError)
                 {
@@ -149,7 +218,13 @@ public sealed class BusyLightEngine : IAsyncDisposable
             if (state != applied || _forceApply)
             {
                 _forceApply = false;
-                if (state != applied) _log.Info($"State: {applied?.ToString() ?? "(none)"} -> {state}" + (profile != null ? $" (profile: {profile})" : ""));
+                if (state != applied)
+                {
+                    _log.Info($"State: {applied?.ToString() ?? "(none)"} -> {state}" + (profile != null ? $" (profile: {profile})" : ""));
+                    _lastChangeUtc = DateTime.UtcNow;
+                    _lastChange = $"{applied?.ToString() ?? "(start)"} -> {state}";
+                    _changes++;
+                }
                 await _driver.ApplyAsync(_settings.CommandFor(state), ct).ConfigureAwait(false);
                 applied = state;
                 lastRefresh = DateTime.UtcNow;
@@ -160,6 +235,7 @@ public sealed class BusyLightEngine : IAsyncDisposable
                 lastRefresh = DateTime.UtcNow;
             }
 
+            if (error == null) _failures = 0;
             Publish(new EngineStatus(state, profile, error, _driver.LastError));
             await WaitAsync(NextDelay(failures), ct).ConfigureAwait(false);
         }

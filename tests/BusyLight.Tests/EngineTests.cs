@@ -65,12 +65,20 @@ public class EngineTests
         await WaitForAsync(() => driver.Last?.State == LightState.Unknown, "unknown (off) while offline");
         Assert.Equal(LightEffect.Off, driver.Last!.Effect);
         Assert.NotNull(engine.Status.Error);
+        var offline = engine.GetReport();
+        Assert.Equal("problem", offline.Health);
+        Assert.Contains(offline.Lines, l => l.Key == "Problem");
 
         // ...and recovers by itself when the network returns (Reconnect skips the backoff wait).
         pbx.Offline = false;
         pbx.UsersJson = Payloads.User("Available");
         engine.Reconnect();
         await WaitForAsync(() => driver.Last?.State == LightState.Available, "available again after outage");
+        await WaitForAsync(() => engine.GetReport().Health == "good", "status report good again");
+        var report = engine.GetReport();
+        Assert.StartsWith("Connected. Extension", report.Summary);
+        Assert.Contains(report.Lines, l => l.Key == "Connection" && l.Value == "GOOD");
+        Assert.DoesNotContain("api-key-value", report.ToText()); // safe to paste into a ticket
 
         await engine.DisposeAsync();
         Assert.Equal(LightEffect.Off, driver.Last!.Effect); // light is switched off on exit

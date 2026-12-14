@@ -224,6 +224,14 @@ public class SipTests
         await pbx.NotifyAsync(FakeSipPbx.Dialog("d1", "terminated", "recipient"), state: "partial");
         Assert.Equal(CallActivity.None, await NextAsync(monitor));
 
+        // The Connection Status window gets facts it can show, and no credentials.
+        var details = monitor.DescribeConnection().ToDictionary(l => l.Key, l => l.Value);
+        Assert.StartsWith("active", details["Busy-lamp subscription"]);
+        Assert.StartsWith("connected since", details["Link"]);
+        Assert.Equal("not registered (subscribe only)", details["Registration"]);
+        Assert.Equal("4", details["Call updates received"]);
+        Assert.DoesNotContain(details.Values, v => v.Contains(FakeSipPbx.Password) || v.Contains(FakeSipPbx.AuthId));
+
         // The wire conversation: unauthenticated SUBSCRIBE, 401, then SUBSCRIBE with credentials.
         Assert.Equal(2, pbx.Subscribes.Count);
         var first = pbx.Subscribes[0];

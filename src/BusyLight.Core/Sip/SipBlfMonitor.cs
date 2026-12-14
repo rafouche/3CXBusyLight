@@ -162,8 +162,38 @@ internal sealed class UdpSipTransport : ISipTransport
 /// first, and declines any call the PBX offers it (480), so it still never rings or answers.
 /// BLF carries call state only, so there is no DND/Away in this mode.
 /// </summary>
-public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
+public sealed class SipBlfMonitor : IPbxMonitor, IConnectionDetails, IAsyncDisposable
 {
+    // Facts for the Connection Status window. Written by the session loop, read from the UI thread.
+    private sealed record LinkFacts(string? Local, DateTime? ConnectedUtc, DateTime? SubscribedUtc, DateTime? RenewUtc,
+        DateTime? LastMessageUtc, int Updates, int Sessions);
+    private volatile LinkFacts _facts = new(null, null, null, null, null, 0, 0);
+
+    public IReadOnlyList<KeyValuePair<string, string>> DescribeConnection()
+    {
+        var f = _facts;
+        string? error;
+        lock (_gate) error = _error;
+        static string Ago(DateTime? utc) => utc == null ? "never" : $"{utc.Value.ToLocalTime():HH:mm:ss} ({Age(DateTime.UtcNow - utc.Value)} ago)";
+        static string Age(TimeSpan t) => t.TotalSeconds < 90 ? $"{Math.Max(0, (int)t.TotalSeconds)} s" : t.TotalMinutes < 90 ? $"{(int)t.TotalMinutes} min" : $"{t.TotalHours:0.0} h";
+        var viaSbc = !string.IsNullOrWhiteSpace(_options.ProxyHost);
+        var transport = _options.UseUdp ? "UDP" : _options.UseTls ? "TLS" : "TCP";
+        var lines = new List<KeyValuePair<string, string>>
+        {
+            new("Phone system", $"{_options.Server}" + (viaSbc ? "" : $":{_options.Port}")),
+            new("Route", viaSbc ? $"through SBC {_options.ProxyHost}:{(_options.ProxyPort > 0 ? _options.ProxyPort : _options.Port)} ({transport})" : $"direct ({transport})"),
+            new("Link", f.ConnectedUtc == null ? "not connected" : $"connected since {Ago(f.ConnectedUtc)}, from {f.Local}"),
+            new("Busy-lamp subscription", f.SubscribedUtc == null ? "not active" : $"active, accepted {Ago(f.SubscribedUtc)}"),
+            new("Next renewal", f.RenewUtc == null ? "-" : f.RenewUtc <= DateTime.UtcNow ? "now" : $"in {Age(f.RenewUtc.Value - DateTime.UtcNow)}"),
+            new("Registration", Registered ? "registered (the PBX required it); incoming calls are declined" : "not registered (subscribe only)"),
+            new("Last message from phone system", Ago(f.LastMessageUtc)),
+            new("Call updates received", f.Updates.ToString()),
+            new("Connections made", f.Sessions.ToString()),
+        };
+        if (error != null) lines.Add(new("SIP problem", error));
+        return lines;
+    }
+
     private static readonly TimeSpan FirstStateTimeout = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan LongPoll = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(25);
@@ -348,6 +378,8 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             }
         }
         await using var linkScope = link.ConfigureAwait(false);
+        _facts = new LinkFacts($"{FormatHost(link.Local.Address)}:{link.Local.Port}", DateTime.UtcNow, null, null, null, _facts.Updates, _facts.Sessions + 1);
+        using var factsScope = new Finally(() => _facts = _facts with { Local = null, ConnectedUtc = null, SubscribedUtc = null, RenewUtc = null });
 
         var local = link.Local;
         // Where the PBX should send NOTIFYs. Starts as our local address; replaced with the public
@@ -507,6 +539,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             var message = await pendingRead.ConfigureAwait(false);
             if (message == null) return; // closed by the PBX
             pendingRead = link.ReadAsync(ct);
+            _facts = _facts with { LastMessageUtc = now };
             var callId = message.Header("Call-ID");
 
             if (!message.IsResponse)
@@ -521,6 +554,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                     }
                     await ReplyAsync(message, 200, "OK").ConfigureAwait(false);
                     assumeIdleAt = DateTime.MaxValue;
+                    _facts = _facts with { Updates = _facts.Updates + 1 };
                     Publish(dialogs.Apply(message.Body), null);
 
                     var subscriptionState = message.Header("Subscription-State") ?? "";
@@ -615,6 +649,7 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
                 var expires = int.TryParse(message.Header("Expires"), out var granted) && granted > 0 ? granted : _options.ExpiresSec;
                 resubscribeAt = now.AddSeconds(Math.Max(20, expires * 0.8));
                 assumeIdleAt = now.AddSeconds(4);
+                _facts = _facts with { SubscribedUtc = _facts.SubscribedUtc ?? now, RenewUtc = resubscribeAt };
                 _log.Info($"SIP: BLF subscription to extension {_options.Extension} accepted ({expires} s).");
             }
             else
@@ -645,6 +680,11 @@ public sealed class SipBlfMonitor : IPbxMonitor, IAsyncDisposable
             if (SipMessage.Parameter(via, "received") is { Length: > 0 } received) contactHost = received.Contains(':') ? $"[{received}]" : received;
             if (int.TryParse(SipMessage.Parameter(via, "rport"), out var rport) && rport > 0) contactPort = rport;
         }
+    }
+
+    private sealed class Finally(Action action) : IDisposable
+    {
+        public void Dispose() => action();
     }
 
     private static string FormatHost(IPAddress address)

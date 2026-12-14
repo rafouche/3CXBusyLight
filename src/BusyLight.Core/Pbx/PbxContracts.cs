@@ -26,6 +26,12 @@ public interface IPbxMonitor
     void Reset();
 }
 
+/// <summary>Optional: extra name/value lines about the connection, for the Connection Status window.</summary>
+public interface IConnectionDetails
+{
+    IReadOnlyList<KeyValuePair<string, string>> DescribeConnection();
+}
+
 public sealed class PbxApiException : Exception
 {
     public HttpStatusCode? StatusCode { get; }

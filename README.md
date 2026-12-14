@@ -185,6 +185,13 @@ client. The pilot answers the open questions listed at the end of this section.
 6. Click **Test Connection**. Expected: `Subscribed to extension 105 over SIP (TCP). Right now: not on a call.`
 7. **Save.**
 
+**Why SIP mode cannot show DND or Away.** A sidecar / BLF key on a 3CX desk phone shows idle, ringing
+and busy only. 3CX sends the status profile (Available, Away, DND) to its own apps over HTTPS, not to
+SIP devices; 3CX support has said so repeatedly and users still report it on v20 Update 7 ("the BLF key
+will not turn red when a coworker is in DND"). The Web Client and the 3CX app's BLF panel do show DND,
+which is probably what you remember seeing. Registering does not change this. If a client needs DND or
+Away on the light, use relay or direct mode (3CX API) for that client.
+
 **Through an SBC.** If the site has a 3CX SBC (Windows, Raspberry Pi or SBC appliance), send the light
 through it like the desk phones. The desk then talks only to the SBC on the LAN, the SBC carries it
 to the PBX inside its existing tunnel, no SIP port has to be opened from the site to the PBX, and the
@@ -347,6 +354,8 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 - Set the user to Do Not Disturb in the 3CX app: amber within about 5 seconds.
 - SIP mode with the Simple scheme: tray icon is dark when idle, red while on a call. Use the pilot
   checklist in section 3c.
+- Right-click the tray icon > **Connection Status...**: the banner must read **Connection: GOOD**, and
+  "Last message from phone system" must update when a call starts or ends.
 - `%LOCALAPPDATA%\3CXBusyLight\logs\busylight.log` shows `State: Available -> Ringing` lines.
 
 ### Rollback / uninstall
@@ -372,7 +381,8 @@ working. In relay mode nothing changes on the PBX when a desk is removed.
 
 | Item | What it does |
 |---|---|
-| `Status: 105 (On Call)` | Current extension and state. Hover for the last error, if any. |
+| `Status: 105 (On Call)` | Current extension and state. Hover for the last error, if any. Click it to open Connection Status. |
+| Connection Status... | A window that says **Connection: GOOD** (green), **Connecting...** (amber) or **PROBLEM** (red), refreshed every second. Below it: current state, when the phone system last confirmed it, last state change, and in SIP mode the link, SBC route, busy-lamp subscription and its next renewal, registration, and time of the last message from the PBX. **Copy Details** puts it all on the clipboard for a ticket (no passwords or keys are included). |
 | Test Light (Cycle Colors) | Shows each state for 2 seconds, then returns to live state. |
 | Settings... | Opens the configuration window (replaces "Open config.yaml": settings live in SQLite, not a text file). Monitoring pauses while it is open. Double-clicking the icon, or running the exe again, does the same. |
 | Open Log Folder | Opens `%LOCALAPPDATA%\3CXBusyLight\logs`. |

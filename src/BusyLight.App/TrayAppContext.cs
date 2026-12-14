@@ -58,7 +58,7 @@ internal sealed class TrayAppContext : ApplicationContext
         })
         { Timeout = TimeSpan.FromSeconds(10) };
 
-        _statusItem = new ToolStripMenuItem("Status: starting...") { Enabled = false };
+        _statusItem = new ToolStripMenuItem("Status: starting...", null, (_, _) => OpenStatus());
         _testItem = new ToolStripMenuItem("Test Light (Cycle Colors)", null, async (_, _) => await TestLightAsync());
         _reconnectItem = new ToolStripMenuItem("Reconnect Now", null, (_, _) => Reconnect());
         _autoStartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutoStart())
@@ -68,6 +68,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
+        menu.Items.Add(new ToolStripMenuItem("Connection Status...", null, (_, _) => OpenStatus()));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_testItem);
         menu.Items.Add(new ToolStripMenuItem("Settings...", null, (_, _) => OpenSettings()));
@@ -209,6 +210,19 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    private StatusForm? _statusForm;
+
+    private void OpenStatus()
+    {
+        if (_statusForm is { IsDisposed: false })
+        {
+            _statusForm.Activate();
+            return;
+        }
+        _statusForm = new StatusForm(() => _engine?.GetReport(), Reconnect, OpenSettings, () => OpenFolder(AppPaths.LogDirectory));
+        _statusForm.Show();
+    }
+
     /// <summary>Thread-safe: a second launch of the exe asked for the Settings window.</summary>
     public void RequestOpenSettings() => _ui.BeginInvoke(OpenSettings);
 
@@ -216,6 +230,7 @@ internal sealed class TrayAppContext : ApplicationContext
     public void RequestQuit() => _ui.BeginInvoke(() =>
     {
         _settingsForm?.Close();
+        _statusForm?.Close();
         Quit();
     });
 
