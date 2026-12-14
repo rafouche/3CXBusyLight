@@ -8,8 +8,8 @@ public sealed class AppSettings
 {
     /// <summary>sip, relay or direct.</summary>
     public string ConnectionMode { get; set; } = "sip";
-    /// <summary>full or simple (on a call = color, anything else = off).</summary>
-    public string LightScheme { get; set; } = "simple";
+    /// <summary>flashing (flash while ringing, lit on a call, otherwise off), simple (lit on a call only) or full.</summary>
+    public string LightScheme { get; set; } = "flashing";
     public string SipServer { get; set; } = "";
     public string SipTransport { get; set; } = "tcp";
     public string SipAuthId { get; set; } = "";
@@ -105,7 +105,7 @@ public sealed class AppSettings
     {
         var s = new AppSettings
         {
-            LightScheme = store.Get(SettingDefinitions.LightScheme).Trim().ToLowerInvariant() == "full" ? "full" : "simple",
+            LightScheme = store.Get(SettingDefinitions.LightScheme).Trim().ToLowerInvariant() switch { "full" => "full", "simple" => "simple", _ => "flashing" },
             SipServer = store.Get(SettingDefinitions.SipServer).Trim(),
             SipTransport = store.Get(SettingDefinitions.SipTransport).Trim().ToLowerInvariant(),
             SipAuthId = store.Get(SettingDefinitions.SipAuthId).Trim(),
@@ -210,9 +210,14 @@ public sealed class AppSettings
             LightState.Available => (ColorAvailable, false),
             _ => (ColorUnknown, false),
         };
-        // Simple scheme: lit only while on a call. Ringing, away and available are all dark.
-        if (LightScheme == "simple" && state is LightState.Ringing or LightState.Away or LightState.Available)
-            return LightCommand.Off(state);
+        // Flashing scheme: flash while ringing, lit on a call, dark otherwise. Simple: no ringing either.
+        var dark = LightScheme switch
+        {
+            "simple" => state is LightState.Ringing or LightState.Away or LightState.Available,
+            "flashing" => state is LightState.Away or LightState.Available,
+            _ => false,
+        };
+        if (dark) return LightCommand.Off(state);
         if (color.IsOff) return LightCommand.Off(state);
         return new LightCommand(state, color.Scale(BrightnessPercent), blink ? LightEffect.Blink : LightEffect.Solid);
     }

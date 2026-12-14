@@ -98,7 +98,12 @@ public sealed class BusyLightEngine : IAsyncDisposable
         if (status.Error != null) lines.Add(new("Problem", status.Error));
         if (_pbx is IConnectionDetails details) lines.AddRange(details.DescribeConnection());
         lines.Add(new("Light", _driver.DisplayName + (_driver.LastError != null ? " - PROBLEM: " + _driver.LastError : " - OK")));
-        lines.Add(new("Colors", _settings.LightScheme == "simple" ? "Simple (lit on a call, otherwise off)" : "Full"));
+        lines.Add(new("Colors", _settings.LightScheme switch
+        {
+            "simple" => "Simple (lit on a call, otherwise off)",
+            "flashing" => "Flashing (flashes while ringing, lit on a call, otherwise off)",
+            _ => "Full",
+        }));
         return new ConnectionReport(health, summary, lines);
     }
 

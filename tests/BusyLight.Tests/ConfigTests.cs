@@ -30,7 +30,7 @@ public sealed class ConfigTests : IDisposable
         var settings = AppSettings.Load(store);
         Assert.False(settings.IsConfigured);
         Assert.Equal("sip", settings.ConnectionMode);
-        Assert.Equal("simple", settings.LightScheme);
+        Assert.Equal("flashing", settings.LightScheme);
         Assert.Equal(1.5, settings.PollIntervalSec);
         Assert.Equal("screen", settings.DriverType); // works with no hardware attached
         Assert.All(SettingDefinitions.All, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));

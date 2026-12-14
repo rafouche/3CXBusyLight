@@ -63,7 +63,8 @@
     Env: busylightSipRegister
 
 .PARAMETER LightScheme
-    simple (default: lit while on a call, otherwise off) or full (a color per state).
+    flashing (default: flashes while ringing, lit on a call, otherwise off), simple (lit while on
+    a call only) or full (a color per state).
     Env: busylightLightScheme
 
 .PARAMETER PbxUrl
@@ -99,7 +100,7 @@
     .\Install-3CXBusyLight.ps1 -ConnectionMode direct -PbxUrl https://mycompany.3cx.us -ClientId busylight105 -ApiKey '<key>' -Extension 105
 
 .EXAMPLE
-    .\Install-3CXBusyLight.ps1 -ConnectionMode sip -SipServer mycompany.3cx.us -SipAuthId '<auth id>' -SipPassword '<password>' -Extension 105 -LightScheme simple -DeviceModel luxafor_flag
+    .\Install-3CXBusyLight.ps1 -ConnectionMode sip -SipServer mycompany.3cx.us -SipAuthId '<auth id>' -SipPassword '<password>' -Extension 105 -LightScheme flashing -DeviceModel luxafor_flag
 
 .EXAMPLE
     .\Install-3CXBusyLight.ps1 -Uninstall
@@ -130,7 +131,7 @@ param(
     [string]$SipFromExtension,
     [ValidateSet('', 'auto', 'never', 'always')]
     [string]$SipRegister,
-    [ValidateSet('', 'full', 'simple')]
+    [ValidateSet('', 'flashing', 'simple', 'full')]
     [string]$LightScheme,
     [string]$PbxUrl,
     [string]$ClientId,

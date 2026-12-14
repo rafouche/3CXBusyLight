@@ -161,7 +161,8 @@ internal sealed class SettingsForm : Form
 
     private static readonly string[] Modes = { "sip", "relay", "direct" };
     private string Mode => Modes[Math.Clamp(_mode.SelectedIndex, 0, Modes.Length - 1)];
-    private bool SimpleScheme => _scheme.SelectedIndex == 1;
+    private static readonly string[] Schemes = { "flashing", "simple", "full" };
+    private string Scheme => Schemes[Math.Clamp(_scheme.SelectedIndex, 0, Schemes.Length - 1)];
 
     private TabPage BuildPbxTab()
     {
@@ -239,7 +240,9 @@ internal sealed class SettingsForm : Form
             OnModeChanged();
             // SIP only knows on a call / not on a call, so red-or-off is the natural choice there.
             if (_loadingValues) return;
-            _scheme.SelectedIndex = Mode == "sip" ? 1 : 0; // the API modes can show every state
+            // SIP knows calls only; the API modes can also show away and available.
+            if (Mode == "sip" && Scheme == "full") _scheme.SelectedIndex = 0;
+            if (Mode != "sip") _scheme.SelectedIndex = 2;
         };
 
         var page = new TabPage("Connection") { AutoScroll = true };
@@ -265,8 +268,9 @@ internal sealed class SettingsForm : Form
         AddRow(table, "Brightness (%)", _brightness);
         _scheme.Items.AddRange(new object[]
         {
-            "Full: ringing, on a call, away, available",
+            "Flashing: flashes while ringing, lit on a call, otherwise off",
             "Simple: lit while on a call, otherwise off",
+            "Full: ringing, on a call, away, available",
         });
         AddRow(table, "Colors", _scheme);
         AddWide(table, _offWhenAvailable);
@@ -301,9 +305,10 @@ internal sealed class SettingsForm : Form
 
     private void OnSchemeChanged()
     {
-        var full = !SimpleScheme;
+        var full = Scheme == "full";
         _offWhenAvailable.Enabled = full;
-        _colorRinging.Enabled = _ringingBlink.Enabled = _colorAway.Enabled = _colorAvailable.Enabled = full;
+        _colorAway.Enabled = _colorAvailable.Enabled = full;
+        _colorRinging.Enabled = _ringingBlink.Enabled = Scheme != "simple";
     }
 
     private bool _loadingValues;
@@ -391,7 +396,7 @@ internal sealed class SettingsForm : Form
         _logLevel.SelectedItem = _loaded.LogLevel is "debug" or "warn" or "error" ? _loaded.LogLevel : "info";
         _mode.SelectedIndex = Math.Max(0, Array.IndexOf(Modes, _loaded.ConnectionMode));
         OnModeChanged();
-        _scheme.SelectedIndex = _loaded.LightScheme == "simple" ? 1 : 0;
+        _scheme.SelectedIndex = Math.Max(0, Array.IndexOf(Schemes, _loaded.LightScheme));
         OnSchemeChanged();
         _loadingValues = false;
         _autoStart.Checked = AutoStart.IsEnabled || _loaded.Validate().Count > 0; // default on for a new install
@@ -418,7 +423,7 @@ internal sealed class SettingsForm : Form
         var s = new AppSettings
         {
             ConnectionMode = Mode,
-            LightScheme = SimpleScheme ? "simple" : "full",
+            LightScheme = Scheme,
             SipServer = _sipServer.Text.Trim(),
             SipTransport = _sipTransport.SelectedItem as string ?? "tcp",
             SipProxy = _sipProxy.Text.Trim(),
@@ -626,9 +631,9 @@ internal sealed class SettingsForm : Form
             }
 
             await using var driver = DriverCatalog.Create(s, _log, _lightHttp);
-            var simple = s.LightScheme == "simple";
-            var states = simple
-                ? new[] { LightState.OnCall }
+            var simple = s.LightScheme != "full";
+            var states = s.LightScheme == "simple" ? new[] { LightState.OnCall }
+                : s.LightScheme == "flashing" ? new[] { LightState.Ringing, LightState.OnCall }
                 : new[] { LightState.Ringing, LightState.OnCall, LightState.Away, LightState.Available };
             foreach (var state in states)
             {
@@ -649,7 +654,7 @@ internal sealed class SettingsForm : Form
             {
                 _lightResult.ForeColor = Color.DarkGreen;
                 _lightResult.Text += (_lightResult.Text.Length > 0 ? " " : "") +
-                    (simple ? "Test sent: on-a-call color, then off." : "Test sent: blue blink, red, amber, green.") +
+                    (simple ? "Test sent: " + (s.LightScheme == "flashing" ? "ringing flash, " : "") + "on-a-call color, then off." : "Test sent: blue blink, red, amber, green.") +
                     " If the light did not change, check the model selection.";
             }
         }

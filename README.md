@@ -34,8 +34,8 @@ The app has three ways to learn the extension's state (`connection_mode`):
 | `direct` | 3CX API licence, one API client per desk | Same as relay | 3b |
 
 **SIP mode is the default and the simplest:** the desk opens one SIP connection to the PBX and subscribes to its own
-extension's busy lamp (BLF), exactly as a desk phone's BLF key does. It uses the **Simple** color
-scheme by default: "red while on a call, otherwise off". It is new and has **not yet been proven against a live
+extension's busy lamp (BLF), exactly as a desk phone's BLF key does. It uses the **Flashing** color
+scheme by default: flashing blue while ringing, red while on a call, otherwise off. It is new and has **not yet been proven against a live
 3CX system** - run the pilot in section 3c before rolling it out.
 
 | Extension state | Light |
@@ -48,7 +48,8 @@ scheme by default: "red while on a call, otherwise off". It is new and has **not
 
 A live call always wins over the status profile, and a connected call wins over a second call ringing.
 
-With the **Simple** color scheme (`light_scheme = simple`) there are only two states: solid red while on
+The default **Flashing** scheme (`light_scheme = flashing`) flashes blue while ringing, shows solid red
+on a call, and is off the rest of the time. With the **Simple** color scheme (`light_scheme = simple`) there are only two states: solid red while on
 a call (talking or dialing), off the rest of the time, including while ringing.
 
 ---
@@ -181,7 +182,7 @@ client. The pilot answers the open questions listed at the end of this section.
    - **Transport:** `tcp`, or `tls` if the PBX has a valid certificate and 5061 is open
    - **SIP auth ID / SIP password:** from step 2
    - **Credentials ext.:** leave blank
-5. On the **Busy Light** tab confirm **Colors** is `Simple` (the default).
+5. On the **Busy Light** tab confirm **Colors** is `Flashing` (the default).
 6. Click **Test Connection**. Expected: `Subscribed to extension 105 over SIP (TCP). Right now: not on a call.`
 7. **Save.**
 
@@ -302,11 +303,11 @@ been syntax-checked only; it has not been run against a real signing account yet
    SIP server, SIP auth ID and SIP password (section 3c) and click **Test Connection**. Expected: green
    text, `Subscribed to extension ...`.
 4. On the **Busy Light** tab leave **Busy light** on **On-screen light (demo / test)** for now and click
-   **Test Light**. Expected: a round light appears in the bottom-right corner of the screen, turns red,
-   then goes dark. Click **Save**, then place a test call: the on-screen light turns red while the
+   **Test Light**. Expected: a round light appears in the bottom-right corner of the screen, flashes blue,
+   turns red, then goes dark. Click **Save**, then place a test call: the on-screen light turns red while the
    extension is on a call. This proves the connection with no hardware involved.
 5. Plug in the real light, open **Settings...** again, choose its make/model on the **Busy Light** tab
-   and click **Test Light**. Expected: the light turns red, then off.
+   and click **Test Light**. Expected: the light flashes blue, turns red, then goes off.
 6. Click **Save**. The downloaded copy can now be deleted.
 
 To change settings later: **right-click the tray icon > Settings...**, double-click the tray icon, or
@@ -333,7 +334,7 @@ SIP mode:
 
 ```powershell
 .\Install-3CXBusyLight.ps1 -ConnectionMode sip -SipServer mycompany.3cx.us -SipAuthId '<auth id>' `
-    -SipPassword '<password from password manager>' -Extension 105 -LightScheme simple -DeviceModel luxafor_flag
+    -SipPassword '<password from password manager>' -Extension 105 -LightScheme flashing -DeviceModel luxafor_flag
 ```
 
 Each value resolves as: CLI parameter, then NinjaOne script variable (`busylightRelayUrl`,
@@ -352,7 +353,7 @@ Exit codes: `0` ok, `1` unexpected error, `2` exe not found, `3` settings reject
 - Tray icon is green (or the configured Available color); hover shows `105 (Available)`.
 - Call the extension from a mobile: light blinks blue, then red when answered **on the 3CX mobile app**.
 - Set the user to Do Not Disturb in the 3CX app: amber within about 5 seconds.
-- SIP mode with the Simple scheme: tray icon is dark when idle, red while on a call. Use the pilot
+- SIP mode with the default Flashing scheme: tray icon is dark when idle, flashes while ringing, red while on a call. Use the pilot
   checklist in section 3c.
 - Right-click the tray icon > **Connection Status...**: the banner must read **Connection: GOOD**, and
   "Last message from phone system" must update when a call starts or ends.
@@ -410,7 +411,7 @@ go through **Settings...**; scripted changes use `3CXBusyLight.exe --set key=val
 | `sip_password` | | SIP mode: SIP password. Encrypted like `relay_key`. |
 | `sip_register` | `auto` | SIP mode: `auto` (register only if the PBX refuses subscribe-only), `never`, `always`. See section 3c. |
 | `sip_from_extension` | | SIP mode: extension the credentials belong to, if not the watched extension. Blank = same. |
-| `light_scheme` | `simple` | `simple` = `color_on_call` while on a call, off otherwise. `full` = a color per state (use with relay or direct). |
+| `light_scheme` | `flashing` | `flashing` = `color_ringing` flashing while ringing, `color_on_call` on a call, off otherwise. `simple` = the same without ringing. `full` = a color per state (use with relay or direct). |
 | `relay_url` | | Relay mode: `https://busylight-relay.<account>.workers.dev`. Must be https. |
 | `relay_key` | | Relay mode: the site's relay key. Stored encrypted with Windows DPAPI for the current user; a copied database cannot be decrypted on another PC or account. |
 | `extension_number` | | Extension to watch |
@@ -514,7 +515,7 @@ Project layout:
 Adding a new USB light: subclass `HidBusyLightDriver` in `UsbDrivers.cs` (USB IDs + `BuildReport`), add a
 `case` in `DriverCatalog.Create`, and add a row to `DriverCatalog.Models`.
 
-Tests: `dotnet test` (81 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
+Tests: `dotnet test` (82 tests, including a simulated SIP PBX) for the app and `npm test` in `relay/` (18 tests). Both sides cover
 Available, Ringing, active mobile-app call and DND/Away with mocked 3CX responses, plus the ActiveCalls
 fallback, token refresh, long polling, PBX outage, each USB packet format, USB unplug recovery and the
 webhook presets.

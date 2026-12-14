@@ -577,6 +577,17 @@ public class LightSchemeTests
     }
 
     [Fact]
+    public void Flashing_scheme_is_the_default_and_adds_a_ringing_flash()
+    {
+        var s = new AppSettings();
+        Assert.Equal("flashing", s.LightScheme);
+        Assert.Equal(LightEffect.Blink, s.CommandFor(LightState.Ringing).Effect);
+        Assert.Equal(LightEffect.Solid, s.CommandFor(LightState.OnCall).Effect);
+        Assert.Equal(LightEffect.Off, s.CommandFor(LightState.Available).Effect);
+        Assert.Equal(LightEffect.Off, s.CommandFor(LightState.Away).Effect);
+    }
+
+    [Fact]
     public void Full_scheme_is_unchanged()
     {
         var s = new AppSettings { LightScheme = "full" };
